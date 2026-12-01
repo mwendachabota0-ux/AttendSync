@@ -1,0 +1,1 @@
+- [AttendSync package setup](attendsync-package-setup.md) — use pnpm in Replit; the uploaded npm lockfile is stale.
