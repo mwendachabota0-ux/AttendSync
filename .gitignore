@@ -1,55 +1,40 @@
-# See https://docs.github.com/en/get-started/getting-started-with-git/ignoring-files for more about ignoring files.
+# Dependencies
+node_modules/
+*.pnp
 
-# compiled output
-dist
-tmp
-out-tsc
-*.tsbuildinfo
-.expo
-.expo-shared
-.next
-.turbo
-.svelte-kit
-.nuxt
-.output
-.vercel
+# Logs
+logs/
+*.log
+npm-debug.log*
 
-# dependencies
-node_modules
+# Build outputs
+dist/
+build/
+.vite/
 
-# IDEs and editors
-/.idea
-.project
-.classpath
-.c9/
-*.launch
-.settings/
-*.sublime-workspace
+# Environment variables
+.env
+.env.local
+.env.*.local
 
-# IDE - VSCode
-.vscode/*
-!.vscode/settings.json
-!.vscode/tasks.json
-!.vscode/launch.json
-!.vscode/extensions.json
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
 
-# misc
-/.sass-cache
-/connect.lock
-/coverage
-/libpeerconnection.log
-npm-debug.log
-yarn-error.log
-testem.log
-/typings
-
-# System Files
+# OS
 .DS_Store
 Thumbs.db
 
-.cursor/rules/nx-rules.mdc
-.github/instructions/nx.instructions.md
+# Local data
+data/
+*.sqlite
+*.db
 
-# Replit
-.cache/
-.local/
+# HTTPS Certificates (local only)
+certs/
+*.key
+*.crt
+*.pem

@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <title>Error Check</title>
+</head>
+<body>
+    <h1>Error Check Page</h1>
+    <div id="errors"></div>
+    
+    <script>
+        // Check for common errors
+        window.addEventListener('error', function(e) {
+            const errorsDiv = document.getElementById('errors');
+            errorsDiv.innerHTML += '<div style="color: red;">Error: ' + e.message + '</div>';
+        });
+
+        window.addEventListener('unhandledrejection', function(e) {
+            const errorsDiv = document.getElementById('errors');
+            errorsDiv.innerHTML += '<div style="color: red;">Unhandled Promise Rejection: ' + e.reason + '</div>';
+        });
+
+        // Test API calls
+        fetch('/api/server-info')
+            .then(response => response.json())
+            .then(data => {
+                console.log('API Test Success:', data);
+                document.getElementById('errors').innerHTML += '<div style="color: green;">✅ API Test Passed</div>';
+            })
+            .catch(error => {
+                console.error('API Test Failed:', error);
+                document.getElementById('errors').innerHTML += '<div style="color: red;">❌ API Test Failed: ' + error.message + '</div>';
+            });
+
+        // Test face recognition
+        fetch('/api/face/search?query=test')
+            .then(response => response.json())
+            .then(data => {
+                console.log('Face API Test Success:', data);
+                document.getElementById('errors').innerHTML += '<div style="color: green;">✅ Face API Test Passed</div>';
+            })
+            .catch(error => {
+                console.error('Face API Test Failed:', error);
+                document.getElementById('errors').innerHTML += '<div style="color: red;">❌ Face API Test Failed: ' + error.message + '</div>';
+            });
+    </script>
+</body>
+</html>
