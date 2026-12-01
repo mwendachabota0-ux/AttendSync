@@ -37,10 +37,16 @@ function getLocalIpAddress(): string {
 }
 
 const app = express();
+const replitPreviewOrigin =
+  process.env.NODE_ENV !== "production" && process.env.REPLIT_DEV_DOMAIN
+    ? `https://${process.env.REPLIT_DEV_DOMAIN}`
+    : undefined;
+
 app.use(cors({
   origin: (origin: string | undefined, callback: (err: Error | null, allow?: boolean) => void) => {
-    // Allow localhost, 127.0.0.1, HTTPS, and any LAN IP (192.168.x.x, 10.x.x.x, etc.)
+    // Allow the exact Replit dev origin so Vite modules load, without widening production CORS.
     if (!origin ||
+      origin === replitPreviewOrigin ||
       origin.startsWith("http://localhost") ||
       origin.startsWith("https://localhost") ||
       origin.startsWith("http://127.0.0.1") ||
