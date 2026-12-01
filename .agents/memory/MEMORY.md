@@ -1,1 +1,2 @@
 - [AttendSync package setup](attendsync-package-setup.md) — use pnpm in Replit; the uploaded npm lockfile is stale.
+- [AttendSync interface-first scope](attendsync-interface-first.md) — prioritize getting the interface right before rebuilding backend behavior.
