@@ -12,6 +12,7 @@ import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { Badge } from "@/components/ui/badge";
 import { ClassSeries, CorrectionAudit, CorrectionRequest, LocalException, Participant, SessionRecord, makeId, readCorrectionAudits, readCorrections, readExceptions, readParticipants, readSeries, saveCorrectionAudits, saveCorrections, saveExceptions, saveSeries } from "@/lib/attendsync-local";
+import { getCheckinStatus } from "@/lib/attendance";
 
 type CheckinRecord = {
   id: string;
@@ -51,17 +52,20 @@ export default function HostDashboard() {
   const [error, setError] = useState("");
   const [feedback, setFeedback] = useState("");
   const [copied, setCopied] = useState(false);
+  const [registerSearch, setRegisterSearch] = useState("");
 
   const activeSeries = useMemo(() => series.find(item => item.id === (session?.classId || seriesId)), [series, session?.classId, seriesId]);
+  const sessionIdentityIncomplete = Boolean(session && (!session.title?.trim() || !session.className?.trim()));
 
-  const loadCheckins = useCallback(async (sessionId: string) => {
+  const loadCheckins = useCallback(async (sessionRecord: SessionRecord) => {
     try {
-      const rows = await apiGet(`/api/checkins/${encodeURIComponent(sessionId)}`);
+      const rows = await apiGet(`/api/checkins/${encodeURIComponent(sessionRecord.id)}`);
       const audits = readCorrectionAudits();
       setCorrectionAudits(audits);
       setCheckins((Array.isArray(rows) ? rows : []).map((row: CheckinRecord) => {
-        const audit = audits.find(item => item.sessionId === sessionId && item.checkinId === row.id);
-        return audit ? { ...row, status: audit.status, correction: audit } : row;
+        const audit = audits.find(item => item.sessionId === sessionRecord.id && item.checkinId === row.id);
+        const merged = audit ? { ...row, status: audit.status, correction: audit } : row;
+        return { ...merged, status: getCheckinStatus(merged, sessionRecord) };
       }));
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Check-ins could not be refreshed.");
@@ -78,7 +82,7 @@ export default function HostDashboard() {
         setSession(record);
         setAnnouncement(record.announcement || "");
         setAnnouncementDraft(record.announcement || "");
-        await loadCheckins(record.id);
+        await loadCheckins(record);
       } else {
         setSession(null);
         setCheckins([]);
@@ -96,7 +100,7 @@ export default function HostDashboard() {
 
   useEffect(() => {
     if (!session?.id || session.status === "completed") return;
-    const timer = window.setInterval(() => { void loadCheckins(session.id); }, 9000);
+    const timer = window.setInterval(() => { void loadCheckins(session); }, 9000);
     return () => window.clearInterval(timer);
   }, [session?.id, session?.status, loadCheckins]);
 
@@ -250,12 +254,15 @@ export default function HostDashboard() {
   const activeExceptions = exceptions.filter(row => row.sessionId === session?.id);
   const presentCount = checkins.filter(row => row.status !== "late").length;
   const lateCount = checkins.filter(row => row.status === "late").length;
+  const searchValue = registerSearch.trim().toLocaleLowerCase();
+  const visibleCheckins = checkins.filter(row => !searchValue || `${textName(row)} ${row.data?.Identifier || ""}`.toLocaleLowerCase().includes(searchValue));
   const pendingCorrections = corrections.filter(row => row.sessionId === session?.id && row.status === "pending");
   const reviewedCorrections = corrections.filter(row => row.sessionId === session?.id && row.status !== "pending").slice(0, 4);
   const rosterRows = sessionParticipants.filter(person => !checkedNames.has(person.name.trim().toLowerCase())).map(person => {
     const exception = activeExceptions.find(row => row.participantId === person.id);
     return { person, exception };
   });
+  const visibleRosterRows = rosterRows.filter(({ person }) => !searchValue || `${person.name} ${person.identifier}`.toLocaleLowerCase().includes(searchValue));
 
   return (
     <AttendSyncFrame>
@@ -294,11 +301,11 @@ export default function HostDashboard() {
           <>
             <section className="overflow-hidden rounded-2xl border border-border bg-card" data-testid="panel-active-session">
               <div className="flex flex-col gap-5 border-b border-border bg-secondary/35 px-5 py-5 sm:flex-row sm:items-start sm:justify-between sm:px-7">
-                <div className="min-w-0"><div className="flex flex-wrap items-center gap-2"><Badge className={session.status === "paused" ? "bg-accent/25 text-foreground hover:bg-accent/25" : "bg-primary text-primary-foreground"}>{session.status === "paused" ? "Paused" : session.status === "completed" ? "Completed" : "Check-in open"}</Badge><span className="font-data text-[10px] text-muted-foreground">SESSION / {session.id.slice(0, 8).toUpperCase()}</span></div><h2 className="mt-3 font-display text-3xl font-extrabold tracking-[-.045em]">{session.title || session.hostName || "Untitled session"}</h2><p className="mt-1 text-sm text-muted-foreground">{session.className || activeSeries?.name || "Class / event"} <span className="mx-1 text-accent">/</span>{new Date(session.startTime).toLocaleString([], { weekday: "long", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}</p><p className="mt-2 font-data text-[10px] text-muted-foreground">Late after {session.lateThreshold} minutes <span className="mx-1">/</span> online service session</p></div>
+                <div className="min-w-0"><div className="flex flex-wrap items-center gap-2"><Badge className={session.status === "paused" ? "bg-accent/25 text-foreground hover:bg-accent/25" : "bg-primary text-primary-foreground"}>{session.status === "paused" ? "Paused" : session.status === "completed" ? "Completed" : "Check-in open"}</Badge><span className="font-data text-[10px] text-muted-foreground">SESSION / {session.id.slice(0, 8).toUpperCase()}</span></div><h2 className="mt-3 font-display text-3xl font-extrabold tracking-[-.045em]">{session.title?.trim() || "Session title missing"}</h2><p className="mt-1 text-sm text-muted-foreground">{session.className?.trim() || activeSeries?.name || "Class or event not set"} <span className="mx-1 text-accent">/</span>{new Date(session.startTime).toLocaleString([], { weekday: "long", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}</p><p className="mt-2 font-data text-[10px] text-muted-foreground">Late after {session.lateThreshold} minutes <span className="mx-1">/</span> online service session</p></div>
                 <div className="flex flex-wrap gap-2">
                   {session.status !== "completed" && <><Button variant="outline" onClick={() => void updateSessionStatus(session.status === "paused" ? "active" : "paused")} disabled={loading} className="gap-2" data-testid="button-toggle-session"><span>{session.status === "paused" ? <Play className="h-4 w-4" /> : <Pause className="h-4 w-4" />}</span>{session.status === "paused" ? "Resume" : "Pause"}</Button><Button variant="destructive" onClick={() => { if (window.confirm("Close check-in for this session?")) void updateSessionStatus("completed"); }} disabled={loading} className="gap-2" data-testid="button-close-session"><Square className="h-3.5 w-3.5" /> Close session</Button></>}
                   {session.status === "completed" && <><Button onClick={() => { setSession(null); setCheckins([]); setFeedback(""); }} className="gap-2" data-testid="button-new-session-after-close"><Play className="h-4 w-4" /> Set up next session</Button><Link href="/sessions" className="inline-flex min-h-10 items-center gap-2 rounded-lg border border-border bg-background px-4 text-xs font-bold" data-testid="link-open-session-history"><History className="h-4 w-4" /> View history</Link></>}
-                  <Button variant="ghost" size="icon" onClick={() => void loadCheckins(session.id)} aria-label="Refresh check-ins" disabled={loading} data-testid="button-refresh-checkins"><RefreshCw className={`h-4 w-4 ${loading ? "animate-spin" : ""}`} /></Button>
+                  <Button variant="ghost" size="icon" onClick={() => void loadCheckins(session)} aria-label="Refresh check-ins" disabled={loading} data-testid="button-refresh-checkins"><RefreshCw className={`h-4 w-4 ${loading ? "animate-spin" : ""}`} /></Button>
                 </div>
               </div>
               <div className="grid gap-px bg-border sm:grid-cols-3">
@@ -306,12 +313,13 @@ export default function HostDashboard() {
               </div>
               {session.status === "completed" && <p className="border-t border-border bg-muted/30 px-5 py-3 text-xs text-muted-foreground">Session closed. Not checked in, absent, and excused are shown only where a local roster is available; exceptions are browser-only.</p>}
             </section>
+            {sessionIdentityIncomplete && <div role="alert" className="mt-4 rounded-xl border border-accent/30 bg-accent/10 px-4 py-3 text-sm" data-testid="status-session-identity-incomplete"><p className="font-bold">This session needs clear names before attendees join.</p><p className="mt-1 text-xs leading-5 text-muted-foreground">The active record is missing the class or meeting name. Close it, then start a new session with both names so attendees know what they are checking into.</p></div>}
 
             <div className="mt-5 grid items-start gap-5 lg:grid-cols-[minmax(0,1.2fr)_minmax(300px,.8fr)]">
               <section className="overflow-hidden rounded-2xl border border-border bg-card" data-testid="panel-attendance-register">
-                <div className="flex items-center justify-between gap-4 border-b border-border px-5 py-4 sm:px-6"><div><h2 className="font-display text-xl font-extrabold">Attendance register</h2><p className="mt-1 text-xs text-muted-foreground">{checkins.length} recorded check-ins</p></div><span className="font-data text-[10px] text-muted-foreground">LATEST FIRST</span></div>
-                {loading && !checkins.length ? <div className="space-y-3 p-5" data-testid="loading-host-roster">{[0, 1, 2].map(index => <div key={index} className="flex animate-pulse gap-3"><div className="h-10 w-10 rounded-full bg-muted" /><div className="flex-1 space-y-2 pt-1"><div className="h-3 w-1/3 rounded bg-muted" /><div className="h-3 w-1/2 rounded bg-muted" /></div></div>)}</div> : checkins.length === 0 && rosterRows.length === 0 ? <div className="px-5 py-14 text-center" data-testid="empty-session-roster"><span className="mx-auto grid h-12 w-12 place-items-center rounded-xl bg-secondary text-primary"><DoorOpen className="h-5 w-5" /></span><h3 className="mt-3 font-display font-extrabold">Waiting for the first check-in</h3><p className="mt-1 text-xs leading-5 text-muted-foreground">Share the session link or short code shown here. Check-ins appear after the service confirms them.</p></div> : <div className="divide-y divide-border/70">
-                  {checkins.map(row => <article key={row.id} className="flex flex-wrap items-center gap-3 px-5 py-4 sm:px-6" data-testid={`row-checkin-${row.id}`}>
+                <div className="flex flex-col gap-3 border-b border-border px-5 py-4 sm:flex-row sm:items-center sm:justify-between sm:px-6"><div><h2 className="font-display text-xl font-extrabold">Attendance register</h2><p className="mt-1 text-xs text-muted-foreground">{checkins.length} recorded check-ins</p></div><div className="flex items-center gap-3"><input type="search" aria-label="Search attendance register" value={registerSearch} onChange={event => setRegisterSearch(event.target.value)} placeholder="Find a participant" className="h-9 w-full rounded-lg border border-input bg-background px-3 text-xs sm:w-56" data-testid="input-search-attendance" /><span className="hidden font-data text-[10px] text-muted-foreground sm:inline">LATEST FIRST</span></div></div>
+                {loading && !checkins.length ? <div className="space-y-3 p-5" data-testid="loading-host-roster">{[0, 1, 2].map(index => <div key={index} className="flex animate-pulse gap-3"><div className="h-10 w-10 rounded-full bg-muted" /><div className="flex-1 space-y-2 pt-1"><div className="h-3 w-1/3 rounded bg-muted" /><div className="h-3 w-1/2 rounded bg-muted" /></div></div>)}</div> : checkins.length === 0 && rosterRows.length === 0 ? <div className="px-5 py-14 text-center" data-testid="empty-session-roster"><span className="mx-auto grid h-12 w-12 place-items-center rounded-xl bg-secondary text-primary"><DoorOpen className="h-5 w-5" /></span><h3 className="mt-3 font-display font-extrabold">Waiting for the first check-in</h3><p className="mt-1 text-xs leading-5 text-muted-foreground">Share the session link or short code shown here. Check-ins appear after the service confirms them.</p></div> : visibleCheckins.length === 0 && visibleRosterRows.length === 0 ? <div className="px-5 py-10 text-center" data-testid="empty-register-search"><p className="font-display font-extrabold">No matching participants</p><p className="mt-1 text-xs text-muted-foreground">Try another name or clear the search.</p><Button variant="ghost" size="sm" onClick={() => setRegisterSearch("")} className="mt-2" data-testid="button-clear-attendance-search">Clear search</Button></div> : <div className="divide-y divide-border/70">
+                  {visibleCheckins.map(row => <article key={row.id} className="flex flex-wrap items-center gap-3 px-5 py-4 sm:px-6" data-testid={`row-checkin-${row.id}`}>
                     <span className={`grid h-9 w-9 shrink-0 place-items-center rounded-full font-data text-[10px] ${row.status === "late" ? "bg-accent/20 text-foreground" : "bg-primary/10 text-primary"}`}>{textName(row).split(/\s+/).slice(0, 2).map(part => part[0]?.toUpperCase()).join("")}</span>
                     <div className="min-w-0 flex-1"><p className="truncate text-sm font-bold">{textName(row)}</p><p className="mt-0.5 text-[11px] text-muted-foreground">{row.timestamp ? new Date(row.timestamp).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }) : "Time not returned"}</p>
                       {row.correction && <p className="mt-1 text-[10px] font-semibold text-accent-foreground" data-testid={`text-correction-${row.id}`}>Correction record: from {row.correction.previousStatus || "previous status"} by {row.correction.changedBy || "host"} — {row.correction.reason || "Reason not returned"}</p>}
@@ -319,7 +327,7 @@ export default function HostDashboard() {
                     <Badge variant={row.status === "late" ? "secondary" : "default"} className={row.status === "late" ? "bg-accent/20 text-foreground" : ""}>{row.status === "late" ? "Late" : "Present"}</Badge>
                     {session.status !== "completed" && <Button variant="outline" size="sm" onClick={() => void correctCheckin(row)} className="min-h-9" data-testid={`button-correct-checkin-${row.id}`}>Correct</Button>}
                   </article>)}
-                  {rosterRows.map(({ person, exception }) => <article key={person.id} className="flex flex-wrap items-center gap-3 px-5 py-4 sm:px-6" data-testid={`row-not-checked-in-${person.id}`}>
+                  {visibleRosterRows.map(({ person, exception }) => <article key={person.id} className="flex flex-wrap items-center gap-3 px-5 py-4 sm:px-6" data-testid={`row-not-checked-in-${person.id}`}>
                     <span className="grid h-9 w-9 shrink-0 place-items-center rounded-full bg-muted font-data text-[10px] text-muted-foreground">{person.name.split(/\s+/).slice(0, 2).map(part => part[0]?.toUpperCase()).join("")}</span>
                     <div className="min-w-0 flex-1"><p className="truncate text-sm font-bold">{person.name}</p><p className="text-[11px] text-muted-foreground">{person.identifier || "Class roster"}</p>{exception?.reason && <p className="mt-1 text-[10px] text-muted-foreground" data-testid={`text-exception-reason-${person.id}`}>{exception.previousStatus ? `Changed from ${exception.previousStatus} by ${exception.changedBy || "host"}: ` : "Reason: "}{exception.reason}</p>}</div>
                     <Badge variant="outline" className={exception?.status === "excused" ? "border-primary/25 text-primary" : exception?.status === "absent" ? "border-destructive/20 text-destructive" : ""}>{exception?.status === "excused" ? "Excused" : exception?.status === "absent" ? "Absent" : "Not checked in"}</Badge>
@@ -333,10 +341,12 @@ export default function HostDashboard() {
               <aside className="space-y-5">
                 <section className="rounded-2xl border border-border bg-card p-5 sm:p-6" data-testid="panel-share-session">
                   <div className="flex items-start justify-between gap-3"><div><p className="font-data text-[10px] uppercase tracking-[.15em] text-primary">Share this session</p><h2 className="mt-1 font-display text-xl font-extrabold">The door code</h2><p className="mt-1 text-xs leading-5 text-muted-foreground">Ask attendees to confirm the class and meeting before entering their name.</p></div><QrCode className="h-5 w-5 text-primary" /></div>
-                  <div className="mt-4 flex flex-col items-center gap-4 rounded-xl border border-border bg-background p-4 sm:flex-row">
-                    <div className="rounded-lg bg-white p-2" aria-label="Session join QR code"><QRCodeSVG value={shareUrl} size={112} bgColor="#ffffff" fgColor="#163c37" /></div>
-                    <div className="min-w-0 flex-1 text-center sm:text-left"><p className="font-data text-[10px] uppercase tracking-[.15em] text-muted-foreground">Short code</p><p className="mt-1 font-data text-3xl font-medium tracking-[.16em]" data-testid="text-join-code">{session.joinCode || session.id.slice(0, 6).toUpperCase()}</p><Button variant="outline" size="sm" onClick={() => void copyShareUrl()} className="mt-3 gap-2" data-testid="button-copy-session-link"><Copy className="h-3.5 w-3.5" />{copied ? "Link copied" : "Copy check-in link"}</Button></div>
-                  </div>
+                  {sessionIdentityIncomplete
+                    ? <p className="mt-4 rounded-xl border border-accent/30 bg-accent/10 px-4 py-4 text-xs leading-5 text-muted-foreground">Do not share this session yet. Close it and start a new one with a clear class or event name and meeting name.</p>
+                    : <div className="mt-4 flex flex-col items-center gap-4 rounded-xl border border-border bg-background p-4 sm:flex-row">
+                      <div className="rounded-lg bg-white p-2" aria-label="Session join QR code"><QRCodeSVG value={shareUrl} size={112} bgColor="#ffffff" fgColor="#163c37" /></div>
+                      <div className="min-w-0 flex-1 text-center sm:text-left"><p className="font-data text-[10px] uppercase tracking-[.15em] text-muted-foreground">Short code</p><p className="mt-1 font-data text-3xl font-medium tracking-[.16em]" data-testid="text-join-code">{session.joinCode || session.id.slice(0, 6).toUpperCase()}</p><Button variant="outline" size="sm" onClick={() => void copyShareUrl()} className="mt-3 gap-2" data-testid="button-copy-session-link"><Copy className="h-3.5 w-3.5" />{copied ? "Link copied" : "Copy check-in link"}</Button></div>
+                    </div>}
                   <p className="mt-3 flex items-start gap-2 text-[11px] leading-5 text-muted-foreground"><CircleHelp className="mt-0.5 h-3.5 w-3.5 shrink-0" />The service checks the active session. This is not a secure local-network or physical-presence verification.</p>
                 </section>
 

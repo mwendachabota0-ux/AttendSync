@@ -1,5 +1,5 @@
 import { FormEvent, useCallback, useEffect, useState } from "react";
-import { AlertCircle, ArrowLeft, Check, CheckCircle2, Clock3, LoaderCircle, QrCode, RefreshCw, Send } from "lucide-react";
+import { AlertCircle, ArrowLeft, CalendarDays, Check, CheckCircle2, Clock3, LoaderCircle, QrCode, RefreshCw, Send } from "lucide-react";
 import { Link } from "wouter";
 import { AttendSyncFrame } from "@/components/AttendSyncFrame";
 import { useServerAPI } from "@/hooks/use-server-api";
@@ -8,6 +8,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
+import { getCheckinStatus, getCheckinTimestamp } from "@/lib/attendance";
 
 type CheckinRecord = {
   id: string;
@@ -68,10 +69,18 @@ export default function ClientView() {
   }, [selected, activeSession?.classId]);
 
   const isRequestedMatch = !requestedSessionId || activeSession?.id === requestedSessionId;
-  const canJoin = !!activeSession && isRequestedMatch && ["active", "paused"].includes(activeSession.status);
+  const hasClearSessionIdentity = Boolean(activeSession?.title?.trim() && activeSession?.className?.trim());
+  const sessionTitle = activeSession?.title?.trim() || "Session details unavailable";
+  const sessionClassName = activeSession?.className?.trim() || "Class or event not specified";
+  const canJoin = !!activeSession && hasClearSessionIdentity && isRequestedMatch && ["active", "paused"].includes(activeSession.status);
+  const recordedStatus = checkin && activeSession ? getCheckinStatus(checkin, activeSession) : null;
   const verifyCode = () => {
     if (!activeSession) {
       setError("There is no active session to join right now. Ask the host to start check-in.");
+      return;
+    }
+    if (!hasClearSessionIdentity) {
+      setError("The host has not provided both a class and meeting name. Do not enter your details until the session is clearly identified.");
       return;
     }
     const value = code.trim().toLowerCase();
@@ -104,7 +113,7 @@ export default function ClientView() {
       }) as CheckinRecord;
       const time = result?.timestamp || submittedAt;
       setCheckin(result || { id: clientId, clientName: name.trim(), timestamp: time, status: "present" });
-      setCheckinTime(new Date(time).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }));
+      setCheckinTime(new Date(getCheckinTimestamp(time) ?? submittedAt).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }));
       if (activeSession.classId) {
         try {
           saveAttendeeRegistration({ id: participantId, classId: activeSession.classId, name: name.trim(), identifier: identifier.trim(), registeredAt: previousRegistration?.registeredAt || new Date().toISOString() });
@@ -139,70 +148,125 @@ export default function ClientView() {
 
   return (
     <AttendSyncFrame>
-      <main className="mx-auto max-w-3xl px-4 py-7 sm:px-7 sm:py-11">
-        <Link href="/" className="mb-6 inline-flex items-center gap-2 text-xs font-bold text-muted-foreground hover:text-foreground" data-testid="link-attendee-back"><ArrowLeft className="h-4 w-4" /> AttendSync</Link>
-        <div className="overflow-hidden rounded-[1.6rem] border border-border bg-card shadow-[0_22px_70px_hsl(var(--foreground)/.06)]">
-          <div className="border-b border-border bg-secondary/35 px-5 py-5 sm:px-8 sm:py-7">
-            <div className="flex items-start justify-between gap-4">
-              <div><p className="font-data text-[10px] uppercase tracking-[.17em] text-primary">Attendee check-in / no account needed</p><h1 className="mt-2 font-display text-3xl font-extrabold tracking-[-.05em] sm:text-4xl">Check in, clearly.</h1><p className="mt-2 max-w-xl text-sm leading-6 text-muted-foreground">Confirm the session before sharing your name. No camera or face matching is required.</p></div>
-              <span className="grid h-11 w-11 shrink-0 place-items-center rounded-xl bg-primary text-primary-foreground"><QrCode className="h-5 w-5" /></span>
-            </div>
+      <main className="mx-auto max-w-4xl px-4 py-6 sm:px-7 sm:py-10">
+        <Link href="/" className="mb-5 inline-flex min-h-9 items-center gap-2 text-xs font-bold text-muted-foreground transition hover:text-foreground" data-testid="link-attendee-back"><ArrowLeft className="h-4 w-4" /> Overview</Link>
+        <div className="mb-5 flex flex-col justify-between gap-4 sm:flex-row sm:items-end">
+          <div>
+            <p className="font-data text-[9px] uppercase tracking-[.18em] text-primary">Attendee register / account-free</p>
+            <h1 className="mt-2 font-display text-4xl font-extrabold tracking-[-.065em] sm:text-5xl">Join the right session.</h1>
+            <p className="mt-2 max-w-xl text-sm leading-6 text-muted-foreground">Check the class and meeting first. Then add the details your host uses on the register.</p>
           </div>
-          {error && <div role="alert" data-testid="status-client-error" className="mx-5 mt-5 flex items-start gap-2 rounded-xl border border-destructive/30 bg-destructive/5 px-4 py-3 text-sm text-destructive sm:mx-8"><AlertCircle className="mt-0.5 h-4 w-4 shrink-0" /><span>{error}</span></div>}
-          <div className="p-5 sm:p-8">
-            {loading ? <div className="space-y-4" aria-label="Loading active session" data-testid="loading-active-session"><div className="h-5 w-36 animate-pulse rounded bg-muted" /><div className="h-24 animate-pulse rounded-xl bg-muted" /><div className="h-11 animate-pulse rounded-lg bg-muted" /></div> :
-              checkin && activeSession ? (
-                <section className="text-center" data-testid="checkin-confirmation">
+          <div className="flex items-center gap-2 self-start rounded-xl border border-border bg-card px-3 py-2 text-[11px] font-semibold text-muted-foreground sm:self-auto">
+            <QrCode className="h-4 w-4 text-primary" /> Short code or session link
+          </div>
+        </div>
+
+        <div className="overflow-hidden rounded-[1.6rem] border border-border bg-card shadow-[0_22px_70px_hsl(var(--foreground)/.06)]">
+          <div className="flex items-center gap-2 border-b border-border bg-secondary/35 px-5 py-4 sm:px-7">
+            {[["01", "Find"], ["02", "Confirm"], ["03", "Recorded"]].map(([number, label], index) => {
+              const currentStep = checkin ? 2 : selected ? 1 : 0;
+              const complete = index < currentStep;
+              const current = index === currentStep;
+              return <div key={number} className="flex flex-1 items-center gap-2" data-testid={`step-attendee-${number}`}>
+                <span className={`grid h-7 w-7 shrink-0 place-items-center rounded-full font-data text-[9px] ${current ? "bg-primary text-primary-foreground" : complete ? "bg-primary/15 text-primary" : "bg-background text-muted-foreground"}`}>{complete ? <Check className="h-3.5 w-3.5" /> : number}</span>
+                <span className={`text-[10px] font-bold sm:text-xs ${current ? "text-foreground" : "text-muted-foreground"}`}>{label}</span>
+                {index < 2 && <span className="ml-auto h-px flex-1 bg-border" aria-hidden="true" />}
+              </div>;
+            })}
+          </div>
+
+          {error && <div role="alert" data-testid="status-client-error" className="mx-5 mt-5 flex items-start gap-2 rounded-xl border border-destructive/30 bg-destructive/5 px-4 py-3 text-sm text-destructive sm:mx-7"><AlertCircle className="mt-0.5 h-4 w-4 shrink-0" /><span>{error}</span></div>}
+
+          <div className="p-5 sm:p-7">
+            {loading ? (
+              <div className="space-y-4" aria-label="Loading active session" data-testid="loading-active-session">
+                <div className="h-3 w-28 animate-pulse rounded bg-muted" />
+                <div className="h-24 animate-pulse rounded-xl bg-muted" />
+                <div className="h-11 animate-pulse rounded-lg bg-muted" />
+                <p className="sr-only">Checking for the current session…</p>
+              </div>
+            ) : checkin && activeSession ? (
+              <section data-testid="checkin-confirmation" aria-live="polite">
+                <div className="mx-auto max-w-xl text-center">
                   <span className="mx-auto grid h-16 w-16 place-items-center rounded-full bg-primary/10 text-primary"><CheckCircle2 className="h-8 w-8" /></span>
-                  <p className="mt-5 font-data text-[10px] uppercase tracking-[.16em] text-primary">Check-in recorded</p>
-                  <h2 className="mt-2 font-display text-3xl font-extrabold tracking-tight">You’re on the register, {name.split(" ")[0]}.</h2>
-                  <div className="mx-auto mt-4 max-w-md rounded-xl border border-border bg-background p-4 text-left">
-                    <p className="text-sm font-bold">{activeSession.title || activeSession.hostName || "Session"}</p>
-                    <p className="mt-1 text-xs text-muted-foreground">{activeSession.className || "Class session"} <span className="mx-1">/</span>{new Date(activeSession.startTime).toLocaleDateString([], { weekday: "short", month: "short", day: "numeric" })}</p>
-                    <p className="mt-3 flex items-center gap-2 border-t border-border pt-3 text-xs"><Clock3 className="h-3.5 w-3.5 text-primary" /> Recorded at <span className="font-data font-medium">{checkinTime}</span><span className="ml-auto rounded-full bg-primary/10 px-2 py-1 text-[10px] font-bold text-primary">{checkin.status === "late" ? "Late" : "Present"}</span></p>
+                  <p className="mt-5 font-data text-[9px] uppercase tracking-[.17em] text-primary">Check-in recorded</p>
+                  <h2 className="mt-2 font-display text-3xl font-extrabold tracking-[-.045em]">You’re on the register{name.split(" ")[0] ? `, ${name.split(" ")[0]}` : ""}.</h2>
+                  <p className="mt-2 text-sm text-muted-foreground">Your check-in was submitted for this meeting.</p>
+                </div>
+                <div className="mx-auto mt-6 max-w-xl overflow-hidden rounded-2xl border border-border bg-background text-left">
+                  <div className="border-b border-border px-4 py-4 sm:px-5">
+                    <p className="font-data text-[9px] uppercase tracking-[.15em] text-muted-foreground">Class / session</p>
+                    <p className="mt-1 font-display text-lg font-extrabold">{sessionTitle}</p>
+                    <p className="mt-1 text-xs text-muted-foreground">{sessionClassName} <span className="mx-1 text-accent">/</span>{new Date(activeSession.startTime).toLocaleDateString([], { weekday: "short", month: "short", day: "numeric" })}</p>
                   </div>
-                  {activeSession.announcement && <aside className="mx-auto mt-4 max-w-md rounded-xl border border-accent/30 bg-accent/10 p-4 text-left" data-testid="session-announcement"><p className="font-data text-[10px] uppercase tracking-[.14em] text-muted-foreground">Note from the host</p><p className="mt-1 text-sm font-semibold leading-6">{activeSession.announcement}</p></aside>}
-                  <div className="mx-auto mt-8 max-w-md border-t border-border pt-6 text-left">
-                    <h3 className="font-display text-lg font-extrabold">Something look wrong?</h3>
-                    <p className="mt-1 text-xs leading-5 text-muted-foreground">You can write a correction request. In this MVP it is saved only on this device and is not delivered to the host.</p>
-                    {correctionSaved ? <p className="mt-4 flex items-center gap-2 rounded-lg bg-primary/10 px-3 py-3 text-sm font-semibold text-primary" data-testid="status-correction-saved"><Check className="h-4 w-4" /> Request saved on this device only.</p> :
-                      <form onSubmit={sendCorrectionRequest} className="mt-3 space-y-3" data-testid="form-correction-request">
-                        <Label htmlFor="correction-reason">What should the host review?</Label>
-                        <Textarea id="correction-reason" value={correctionReason} onChange={e => setCorrectionReason(e.target.value)} required rows={3} placeholder="Tell us what seems incorrect." data-testid="input-correction-reason" />
-                        <Button type="submit" variant="outline" className="gap-2" data-testid="button-submit-correction"><Send className="h-4 w-4" /> Save correction request</Button>
-                      </form>}
+                  <div className="flex flex-wrap items-center gap-2 px-4 py-3 text-xs sm:px-5">
+                    <Clock3 className="h-4 w-4 text-primary" /><span>Recorded at</span><span className="font-data font-medium" data-testid="text-checkin-time">{checkinTime}</span>
+                    <span className={`ml-auto rounded-full px-2.5 py-1 text-[10px] font-bold ${recordedStatus === "late" ? "bg-accent/20 text-accent-foreground" : "bg-primary/10 text-primary"}`} data-testid="status-checkin-result">{recordedStatus === "late" ? "Late" : "Present"}</span>
                   </div>
-                </section>
-              ) : selected && activeSession ? (
-                <section data-testid="attendee-identify">
-                  <div className="mb-6 rounded-xl border border-primary/25 bg-primary/[.045] p-4">
-                    <p className="font-data text-[10px] uppercase tracking-[.16em] text-primary">Confirm this session</p>
-                    <h2 className="mt-1 font-display text-xl font-extrabold">{activeSession.title || activeSession.hostName || "Session"}</h2>
-                    <p className="mt-1 text-sm text-muted-foreground">{activeSession.className || "Class or event"} <span className="mx-1">/</span>{new Date(activeSession.startTime).toLocaleString([], { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}</p>
-                    {activeSession.status === "paused" && <p className="mt-3 rounded-lg bg-accent/15 px-3 py-2 text-xs font-semibold">Check-in is paused by the host. Try again when they resume it.</p>}
+                </div>
+                {activeSession.announcement && <aside className="mx-auto mt-4 max-w-xl rounded-xl border border-accent/30 bg-accent/10 p-4 text-left" data-testid="session-announcement"><p className="font-data text-[9px] uppercase tracking-[.14em] text-muted-foreground">One-way note from the host</p><p className="mt-1 text-sm font-semibold leading-6">{activeSession.announcement}</p></aside>}
+
+                <div className="mx-auto mt-7 max-w-xl border-t border-border pt-6 text-left">
+                  <div className="flex items-start gap-3">
+                    <span className="grid h-9 w-9 shrink-0 place-items-center rounded-lg bg-secondary text-primary"><Send className="h-4 w-4" /></span>
+                    <div><h3 className="font-display text-lg font-extrabold">Request a correction</h3><p className="mt-1 text-xs leading-5 text-muted-foreground">You can save a note about this check-in. Requests are currently saved only on this device and are not delivered to the host.</p></div>
                   </div>
-                  <form onSubmit={submitCheckin} className="space-y-4" data-testid="form-attendee-checkin">
-                    {savedForSeries && !editingDetails ? <div className="flex items-center justify-between gap-4 rounded-xl border border-primary/20 bg-primary/5 p-4" data-testid="saved-attendee-registration"><div><p className="font-data text-[10px] uppercase tracking-[.14em] text-primary">Saved for this class on this device</p><p className="mt-1 text-sm font-bold">{name}</p>{identifier && <p className="mt-0.5 text-xs text-muted-foreground">Roster ID · {identifier}</p>}</div><Button type="button" size="sm" variant="outline" onClick={() => setEditingDetails(true)} data-testid="button-edit-attendee-details">Change details</Button></div> : <>
-                      <div className="space-y-2"><Label htmlFor="attendee-name">Your name</Label><Input id="attendee-name" autoComplete="name" required value={name} onChange={e => setName(e.target.value)} placeholder="Name used on the class roster" data-testid="input-attendee-name" /></div>
-                      <div className="space-y-2"><Label htmlFor="attendee-identifier">Roster ID <span className="font-normal text-muted-foreground">Optional</span></Label><Input id="attendee-identifier" value={identifier} onChange={e => setIdentifier(e.target.value)} placeholder="If your host provided one" data-testid="input-attendee-identifier" /></div>
-                      <p className="text-xs leading-5 text-muted-foreground">First check-in for this class? Add the details your host uses for this roster. This browser can reuse them for later sessions in this same class.</p>
-                    </>}
-                    <p className="text-[11px] leading-5 text-muted-foreground">Your name and optional identifier are sent with each check-in. Details are remembered on this device only; they are not added to or synced with the host’s roster. A different class or event uses a separate profile.</p>
-                    {localProfileMessage && <p className="rounded-lg bg-accent/15 px-3 py-2 text-xs" data-testid="status-local-profile">{localProfileMessage}</p>}
-                    <div className="flex flex-col-reverse gap-2 pt-2 sm:flex-row sm:justify-between"><Button type="button" variant="ghost" onClick={() => setSelected(false)} data-testid="button-back-to-session">Back</Button><Button type="submit" disabled={submitting || activeSession.status === "paused"} className="min-h-11 gap-2" data-testid="button-submit-checkin">{submitting ? <><LoaderCircle className="h-4 w-4 animate-spin" /> Recording…</> : <><Check className="h-4 w-4" /> Check in</>}</Button></div>
-                  </form>
-                </section>
-              ) : (
-                <section data-testid="attendee-join">
-                  <div className="mb-5 rounded-xl border border-border bg-background p-4">
-                    <p className="font-data text-[10px] uppercase tracking-[.16em] text-muted-foreground">Step 1 / Find the session</p>
-                    {activeSession && isRequestedMatch && canJoin ? <div className="mt-3 flex items-center justify-between gap-4"><div><p className="font-display text-lg font-extrabold">{activeSession.title || activeSession.hostName || "Active session"}</p><p className="mt-1 text-xs text-muted-foreground">{activeSession.className || "Class or event"} <span className="mx-1">/</span>{new Date(activeSession.startTime).toLocaleString([], { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}</p></div><span className="shrink-0 rounded-full bg-primary/10 px-2.5 py-1 text-[10px] font-bold text-primary">{activeSession.status}</span></div> : <p className="mt-2 text-sm leading-6 text-muted-foreground">Enter the short code shown by the host. This page checks it against the current active session only.</p>}
+                  {correctionSaved ? <p role="status" className="mt-4 flex items-center gap-2 rounded-lg bg-primary/10 px-3 py-3 text-sm font-semibold text-primary" data-testid="status-correction-saved"><Check className="h-4 w-4" /> Saved on this device only. The host has not received it.</p> :
+                    <form onSubmit={sendCorrectionRequest} className="mt-4 space-y-3" data-testid="form-correction-request">
+                      <div className="space-y-2"><Label htmlFor="correction-reason">What should be reviewed?</Label><Textarea id="correction-reason" value={correctionReason} onChange={e => setCorrectionReason(e.target.value)} required rows={3} placeholder="Describe the correction you are requesting." data-testid="input-correction-reason" /></div>
+                      <Button type="submit" variant="outline" className="min-h-10 gap-2" data-testid="button-submit-correction"><Send className="h-4 w-4" /> Save request on this device</Button>
+                    </form>}
+                </div>
+              </section>
+            ) : selected && activeSession ? (
+              <section data-testid="attendee-identify">
+                <div className="mb-6 rounded-2xl border border-primary/25 bg-primary/[.045] p-4 sm:p-5">
+                  <div className="flex flex-wrap items-start justify-between gap-3">
+                    <div><p className="font-data text-[9px] uppercase tracking-[.16em] text-primary">Confirm this session</p><h2 className="mt-1 font-display text-xl font-extrabold">{sessionTitle}</h2><p className="mt-1 text-sm text-muted-foreground">{sessionClassName} <span className="mx-1 text-accent">/</span>{new Date(activeSession.startTime).toLocaleString([], { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}</p></div>
+                    <span className={`rounded-full px-2.5 py-1 text-[10px] font-bold capitalize ${activeSession.status === "paused" ? "bg-accent/20 text-accent-foreground" : "bg-primary/10 text-primary"}`} data-testid="status-session-state">{activeSession.status}</span>
                   </div>
-                  {!activeSession && !loading && <div className="mb-5 rounded-xl border border-dashed border-border bg-muted/30 px-4 py-5 text-center" data-testid="empty-active-session"><p className="font-display font-extrabold">No session is open right now</p><p className="mt-1 text-xs text-muted-foreground">Ask the host to start check-in, then refresh this page.</p></div>}
-                  <div className="space-y-2"><Label htmlFor="join-code">Session code</Label><div className="flex flex-col gap-2 min-[420px]:flex-row"><Input id="join-code" autoCapitalize="characters" value={code} onChange={e => setCode(e.target.value)} placeholder="Short code from the host" data-testid="input-join-code" /><Button onClick={verifyCode} disabled={!canJoin || !code.trim()} className="min-h-10 gap-2" data-testid="button-verify-session"><Check className="h-4 w-4" /> Verify session</Button></div></div>
-                  <div className="mt-5 flex flex-wrap items-center justify-between gap-3 border-t border-border pt-4"><p className="max-w-md text-xs leading-5 text-muted-foreground">A short code identifies the current session. It is not a physical-presence check.</p><Button variant="ghost" size="sm" onClick={() => void loadActiveSession()} disabled={loading} className="gap-2" data-testid="button-refresh-session"><RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} /> Refresh</Button></div>
-                </section>
-              )}
+                  {activeSession.status === "paused" && <p className="mt-3 rounded-lg bg-accent/15 px-3 py-2 text-xs font-semibold" role="status">Check-in is paused by the host. You can confirm the session, then check in when it resumes.</p>}
+                </div>
+                <form onSubmit={submitCheckin} className="space-y-4" data-testid="form-attendee-checkin">
+                  {savedForSeries && !editingDetails ? (
+                    <div className="flex flex-col justify-between gap-3 rounded-xl border border-primary/20 bg-primary/5 p-4 sm:flex-row sm:items-center" data-testid="saved-attendee-registration">
+                      <div><p className="font-data text-[9px] uppercase tracking-[.14em] text-primary">Saved for this class on this device</p><p className="mt-1 text-sm font-bold">{name}</p>{identifier && <p className="mt-0.5 text-xs text-muted-foreground">Roster ID · {identifier}</p>}</div>
+                      <Button type="button" size="sm" variant="outline" onClick={() => setEditingDetails(true)} data-testid="button-edit-attendee-details">Change details</Button>
+                    </div>
+                  ) : <>
+                    <div className="space-y-2"><Label htmlFor="attendee-name">Your name</Label><Input id="attendee-name" autoComplete="name" required value={name} onChange={e => setName(e.target.value)} placeholder="Name used on the class roster" data-testid="input-attendee-name" /></div>
+                    <div className="space-y-2"><Label htmlFor="attendee-identifier">Roster ID <span className="font-normal text-muted-foreground">Optional</span></Label><Input id="attendee-identifier" value={identifier} onChange={e => setIdentifier(e.target.value)} placeholder="If your host provided one" data-testid="input-attendee-identifier" /></div>
+                    <p className="text-xs leading-5 text-muted-foreground">This browser can remember your details for later sessions in this class. Your details are not added to or synced with the host’s roster.</p>
+                  </>}
+                  <p className="rounded-lg border border-border bg-background px-3 py-2.5 text-[11px] leading-5 text-muted-foreground">Your name and optional identifier are sent with this check-in. Saved details stay on this device; another class or event uses a separate profile.</p>
+                  {localProfileMessage && <p className="rounded-lg bg-accent/15 px-3 py-2 text-xs" data-testid="status-local-profile">{localProfileMessage}</p>}
+                  <div className="flex flex-col-reverse gap-2 border-t border-border pt-4 sm:flex-row sm:items-center sm:justify-between">
+                    <Button type="button" variant="ghost" onClick={() => setSelected(false)} data-testid="button-back-to-session">Back to session</Button>
+                    <Button type="submit" disabled={submitting || activeSession.status === "paused"} className="min-h-11 gap-2" data-testid="button-submit-checkin">{submitting ? <><LoaderCircle className="h-4 w-4 animate-spin" /> Recording…</> : <><Check className="h-4 w-4" /> Check in</>}</Button>
+                  </div>
+                </form>
+              </section>
+            ) : (
+              <section data-testid="attendee-join">
+                <div className="mb-5 rounded-2xl border border-border bg-background p-4 sm:p-5">
+                  <p className="font-data text-[9px] uppercase tracking-[.16em] text-muted-foreground">Step 1 / Find the session</p>
+                  {activeSession && isRequestedMatch && canJoin ? (
+                    <div className="mt-3 flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
+                      <div><p className="font-display text-lg font-extrabold">{sessionTitle}</p><p className="mt-1 text-xs text-muted-foreground">{sessionClassName} <span className="mx-1 text-accent">/</span>{new Date(activeSession.startTime).toLocaleString([], { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}</p></div>
+                      <span className={`self-start rounded-full px-2.5 py-1 text-[10px] font-bold capitalize sm:self-auto ${activeSession.status === "paused" ? "bg-accent/20 text-accent-foreground" : "bg-primary/10 text-primary"}`} data-testid="status-session-state">{activeSession.status}</span>
+                    </div>
+                  ) : activeSession && !hasClearSessionIdentity ? (
+                    <div role="alert" className="mt-3 rounded-xl border border-accent/30 bg-accent/10 px-4 py-4" data-testid="status-session-identity-incomplete">
+                      <p className="font-display font-extrabold">This session is not clearly identified.</p>
+                      <p className="mt-1 text-xs leading-5 text-muted-foreground">The host needs to provide both the class or event name and the meeting name. Do not enter personal details until those appear here.</p>
+                    </div>
+                  ) : <p className="mt-2 text-sm leading-6 text-muted-foreground">Enter the short code shared by the host. We’ll show the matching class and meeting before asking for your details.</p>}
+                </div>
+                {!activeSession && !loading && <div className="mb-5 rounded-xl border border-dashed border-border bg-muted/30 px-4 py-6 text-center" data-testid="empty-active-session"><span className="mx-auto grid h-10 w-10 place-items-center rounded-xl bg-secondary text-primary"><CalendarDays className="h-5 w-5" /></span><p className="mt-3 font-display font-extrabold">No session is open right now</p><p className="mt-1 text-xs text-muted-foreground">Ask the host to start check-in, then check again.</p></div>}
+                 {activeSession && !hasClearSessionIdentity ? null : <div className="space-y-2"><Label htmlFor="join-code">Session code</Label><div className="flex flex-col gap-2 min-[420px]:flex-row"><Input id="join-code" autoCapitalize="characters" value={code} onChange={e => setCode(e.target.value)} placeholder="Short code from the host" data-testid="input-join-code" /><Button type="button" onClick={verifyCode} disabled={!canJoin || !code.trim()} className="min-h-11 shrink-0 gap-2" data-testid="button-verify-session"><Check className="h-4 w-4" /> Verify session</Button></div></div>}
+                <div className="mt-5 flex flex-col gap-3 border-t border-border pt-4 sm:flex-row sm:items-center sm:justify-between"><p className="max-w-md text-xs leading-5 text-muted-foreground">A session link can fill in this code for you. No attendee account is needed.</p><Button variant="ghost" size="sm" onClick={() => void loadActiveSession()} disabled={loading} className="gap-2 self-start" data-testid="button-refresh-session"><RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} /> Check again</Button></div>
+              </section>
+            )}
           </div>
         </div>
       </main>
