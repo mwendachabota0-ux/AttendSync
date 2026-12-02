@@ -2,9 +2,9 @@
 
 ---
 
-Version: 0.1  
+Version: 0.2
 Last updated: 2026-12-02  
-Status: Draft for interface planning  
+Status: Updated with owner clarifications; a few policies remain open
 Owner: Project owner  
 Audience: The person rebuilding the AttendSync interface  
 
@@ -219,15 +219,43 @@ Choosing a model provider is a later implementation decision, not part of the in
 
 ## 14. Working assumptions and open questions
 
-1. Is a participant enrolled once in a class, or once for the whole AttendSync account?
-2. Can attendees check in without creating a general account?
-3. Who supplies the expected class roster, and how are additions or removals handled?
-4. Does a lecturer start each session locally on a computer, or should sessions also work through an online host?
-5. What should happen to a participant's reference face image when they leave a class?
-6. Who can correct attendance, and should a correction require a reason?
-7. Should an organizer be able to mark an absence excused, and what information is retained?
-8. Which report columns and summary charts are actually useful to lecturers?
-9. Is an announcement feature needed, or is communication handled elsewhere?
+The following answers record the owner's current direction. Items explicitly called open still need a product or privacy decision.
+
+1. **Is a participant enrolled once in a class, or once for the whole AttendSync account?**
+
+   **Current direction:** A participant registers for a class roster once; later check-ins use that roster entry when the host opens a session. Attendees do not need to re-register for every meeting. Whether the same participant profile should carry across multiple classes remains open.
+
+2. **Can attendees check in without creating a general account?**
+
+   **Decision:** Yes. Attendees are not required to create a general AttendSync account. The host is the primary user; an attendee should be able to identify themselves and check in with only the information required for that class or session.
+
+3. **Who supplies the expected class roster, and how are additions or removals handled?**
+
+   **Decision:** The host owns and manages the roster, including additions and removals. Attendees mainly check in or submit a request when something is wrong. Keep the host's work simple and automate routine steps where reliable; do not make AI a dependency for core attendance.
+
+4. **Does a lecturer start each session locally on a computer, or should sessions also work through an online host?**
+
+   **Decision:** The host starts sessions locally; online-hosted sessions are out of the current direction. Attendees connect through the local session network. A host may optionally require an in-room verification code: a short code or QR displayed in the room and rotated frequently (about five seconds was suggested). Face matching may also be offered, but must not be the only check-in path. Local-network access and rotating codes are not proof of physical presence by themselves; the flow and its limits need real-world validation.
+
+5. **What should happen to a participant's reference face image when they leave a class?**
+
+   **Clarification:** “Leaving” means being removed from the class roster, not walking out of the room. AttendSync does not need to track whether someone remains physically present after check-in. The host can remove a participant from the roster. How and when the reference face image is deleted or retained after removal remains open and must be defined before face matching is offered.
+
+6. **Who can correct attendance, and should a correction require a reason?**
+
+   **Current direction:** An attendee can report a suspected check-in or face-matching error, explain what went wrong, and request review. The host should receive a prominent item to review and may confirm or reject the claim, dismiss it, or take an appropriate follow-up action. Any resulting change should remain visible in the record. The brief's existing requirement to record organizer corrections and their reasons remains in force; the exact evidence and retention rules for a submitted face image, and whether every correction requires a reason, remain open.
+
+7. **Should an organizer be able to mark an absence excused, and what information is retained?**
+
+   **Decision:** Yes. An attendee may explain their own absence, or another person may submit a reason on their behalf. The host decides whether to acknowledge it; the host may also excuse an absence without a report from someone else. Until acknowledged, an absence remains unexcused. Store it as **Excused**, not as **Present**, and exclude it from the attendance-rate denominator so an approved absence does not lower the rate. Record who submitted and who acknowledged the explanation; the retention period and exact supporting details remain open.
+
+8. **Which report columns and summary charts are actually useful to lecturers?**
+
+   **Current direction:** Prioritize attendance rate, punctuality rate, late-arrival details, and excused/unexcused absence counts. Show individual and group trends over a stated date range, and recognize positive patterns as well as issues. A frequent-excuse indicator may help a host notice patterns, but it should show transparent counts and context—not label someone as dishonest, create an opaque “reliability” score, or decide whether an excuse is valid. The exact report columns, charts, and indicator threshold remain to be validated with hosts.
+
+9. **Is an announcement feature needed, or is communication handled elsewhere?**
+
+   **Decision:** An optional, one-way host announcement for a session is useful. After an attendee is confirmed as present, show the announcement and a quiet cue if one is available. Attendees who check in later should see it too. This does not add two-way chat to the first version.
 
 ## 15. Alternatives to validate
 
@@ -244,3 +272,4 @@ This is a starting hypothesis, not a competitor study.
 | Version | Date | Change |
 |---|---|---|
 | 0.1 | 2026-12-02 | Initial product and interface brief based on the project owner's clarification |
+| 0.2 | 2026-12-02 | Added the project owner's answers to the Section 14 questions |
