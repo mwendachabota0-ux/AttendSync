@@ -1,5 +1,4 @@
 import { randomUUID } from "crypto";
-import { IStorage } from "./storage";
 import { promises as fs } from "fs";
 import path from "path";
 
@@ -48,7 +47,7 @@ async function writeJson(file: string, data: any) {
   }
 }
 
-export class FileStorage implements IStorage {
+export class FileStorage {
   async createUser(user: any) {
     const users = await readJson(USERS_FILE);
     const newUser = { ...user, id: randomUUID() };

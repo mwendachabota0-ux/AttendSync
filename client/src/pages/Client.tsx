@@ -3,7 +3,7 @@ import { AlertCircle, ArrowLeft, CalendarDays, Check, CheckCircle2, Clock3, Load
 import { Link } from "wouter";
 import { AttendSyncFrame } from "@/components/AttendSyncFrame";
 import { useServerAPI } from "@/hooks/use-server-api";
-import { CorrectionRequest, SessionRecord, makeId, readAttendeeRegistration, readCorrections, saveAttendeeRegistration, saveCorrections } from "@/lib/attendsync-local";
+import { SessionRecord, makeId, readAttendeeRegistration, saveAttendeeRegistration } from "@/lib/attendsync-local";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -32,6 +32,7 @@ export default function ClientView() {
   const [editingDetails, setEditingDetails] = useState(false);
   const [localProfileMessage, setLocalProfileMessage] = useState("");
   const [submitting, setSubmitting] = useState(false);
+  const [verifying, setVerifying] = useState(false);
   const [checkin, setCheckin] = useState<CheckinRecord | null>(null);
   const [checkinTime, setCheckinTime] = useState("");
   const [correctionReason, setCorrectionReason] = useState("");
@@ -42,11 +43,13 @@ export default function ClientView() {
     setLoading(true);
     setError("");
     try {
-      const response = await apiGet("/api/session/active");
+      const response = requestedSessionId
+        ? await apiGet(`/api/sessions/public/${encodeURIComponent(requestedSessionId)}`)
+        : await apiGet("/api/session/active");
       const session = response?.session as SessionRecord | null;
       setActiveSession(session || null);
-      if (requestedSessionId && session?.id !== requestedSessionId) {
-        setError("This link does not match the current active session. Ask the host for the latest session link.");
+      if (requestedSessionId && !session) {
+        setError("This session link is no longer active. Ask the host for the current link.");
       }
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "We could not check for an active session.");
@@ -74,23 +77,30 @@ export default function ClientView() {
   const sessionClassName = activeSession?.className?.trim() || "Class or event not specified";
   const canJoin = !!activeSession && hasClearSessionIdentity && isRequestedMatch && ["active", "paused"].includes(activeSession.status);
   const recordedStatus = checkin && activeSession ? getCheckinStatus(checkin, activeSession) : null;
-  const verifyCode = () => {
-    if (!activeSession) {
-      setError("There is no active session to join right now. Ask the host to start check-in.");
-      return;
-    }
-    if (!hasClearSessionIdentity) {
-      setError("The host has not provided both a class and meeting name. Do not enter your details until the session is clearly identified.");
-      return;
-    }
+  const verifyCode = async () => {
     const value = code.trim().toLowerCase();
-    const valid = [activeSession.id, activeSession.joinCode].some(candidate => String(candidate || "").toLowerCase() === value);
-    if (!valid || !isRequestedMatch) {
-      setError("That code does not match the active session shown here. Check the code with the host.");
-      return;
+    if (!value) return;
+    setVerifying(true);
+    try {
+      let session = activeSession;
+      if (requestedSessionId) {
+        const valid = session && session.id === requestedSessionId && session.id.toLowerCase() === value;
+        if (!valid) throw new Error("That session link does not match. Open the link the host shared.");
+      } else {
+        const result = await apiPost("/api/sessions/join", { code: value });
+        session = result?.session as SessionRecord || null;
+        setActiveSession(session);
+      }
+      if (!session || !session.title?.trim() || !session.className?.trim()) {
+        throw new Error("The host has not provided both a class and meeting name. Do not enter your details until the session is clearly identified.");
+      }
+      setError("");
+      setSelected(true);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "That code could not be verified. Check it with the host.");
+    } finally {
+      setVerifying(false);
     }
-    setError("");
-    setSelected(true);
   };
 
   const submitCheckin = async (event: FormEvent<HTMLFormElement>) => {
@@ -100,12 +110,11 @@ export default function ClientView() {
     setError("");
     const submittedAt = Date.now();
     const previousRegistration = activeSession.classId ? readAttendeeRegistration(activeSession.classId) : undefined;
-    const participantId = previousRegistration?.id || makeId();
     try {
       const result = await apiPost("/api/checkins", {
         sessionId: activeSession.id,
         clientId,
-        participantId,
+        participantId: previousRegistration?.id,
         clientName: name.trim(),
         timestamp: submittedAt,
         data: { Name: name.trim(), Identifier: identifier.trim() },
@@ -116,7 +125,7 @@ export default function ClientView() {
       setCheckinTime(new Date(getCheckinTimestamp(time) ?? submittedAt).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }));
       if (activeSession.classId) {
         try {
-          saveAttendeeRegistration({ id: participantId, classId: activeSession.classId, name: name.trim(), identifier: identifier.trim(), registeredAt: previousRegistration?.registeredAt || new Date().toISOString() });
+          saveAttendeeRegistration({ id: result?.participantId || previousRegistration?.id || "", classId: activeSession.classId, name: name.trim(), identifier: identifier.trim(), registeredAt: previousRegistration?.registeredAt || new Date().toISOString() });
           setSavedForSeries(true);
           setEditingDetails(false);
         } catch {
@@ -130,19 +139,20 @@ export default function ClientView() {
     }
   };
 
-  const sendCorrectionRequest = (event: FormEvent<HTMLFormElement>) => {
+  const sendCorrectionRequest = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (!activeSession || !correctionReason.trim() || !checkin) return;
-    const item: CorrectionRequest = {
-      id: makeId(), sessionId: activeSession.id, participantId: checkin.participantId || clientId,
-      participantName: name.trim(), reason: correctionReason.trim(), status: "pending", submittedAt: new Date().toISOString(),
-    };
     try {
-      saveCorrections([item, ...readCorrections()]);
+      await apiPost("/api/correction-requests", {
+        sessionId: activeSession.id,
+        checkinId: checkin.id,
+        reason: correctionReason.trim(),
+      });
       setCorrectionSaved(true);
       setCorrectionReason("");
-    } catch {
-      setError("This browser could not save the correction request.");
+      setError("");
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "The correction request could not be sent.");
     }
   };
 
@@ -209,12 +219,12 @@ export default function ClientView() {
                 <div className="mx-auto mt-7 max-w-xl border-t border-border pt-6 text-left">
                   <div className="flex items-start gap-3">
                     <span className="grid h-9 w-9 shrink-0 place-items-center rounded-lg bg-secondary text-primary"><Send className="h-4 w-4" /></span>
-                    <div><h3 className="font-display text-lg font-extrabold">Request a correction</h3><p className="mt-1 text-xs leading-5 text-muted-foreground">You can save a note about this check-in. Requests are currently saved only on this device and are not delivered to the host.</p></div>
+                     <div><h3 className="font-display text-lg font-extrabold">Request a correction</h3><p className="mt-1 text-xs leading-5 text-muted-foreground">Send the host a note about this check-in. Your request will be attached to the session for review.</p></div>
                   </div>
-                  {correctionSaved ? <p role="status" className="mt-4 flex items-center gap-2 rounded-lg bg-primary/10 px-3 py-3 text-sm font-semibold text-primary" data-testid="status-correction-saved"><Check className="h-4 w-4" /> Saved on this device only. The host has not received it.</p> :
+                  {correctionSaved ? <p role="status" className="mt-4 flex items-center gap-2 rounded-lg bg-primary/10 px-3 py-3 text-sm font-semibold text-primary" data-testid="status-correction-saved"><Check className="h-4 w-4" /> Sent to the host for review.</p> :
                     <form onSubmit={sendCorrectionRequest} className="mt-4 space-y-3" data-testid="form-correction-request">
                       <div className="space-y-2"><Label htmlFor="correction-reason">What should be reviewed?</Label><Textarea id="correction-reason" value={correctionReason} onChange={e => setCorrectionReason(e.target.value)} required rows={3} placeholder="Describe the correction you are requesting." data-testid="input-correction-reason" /></div>
-                      <Button type="submit" variant="outline" className="min-h-10 gap-2" data-testid="button-submit-correction"><Send className="h-4 w-4" /> Save request on this device</Button>
+                      <Button type="submit" variant="outline" className="min-h-10 gap-2" data-testid="button-submit-correction"><Send className="h-4 w-4" /> Send to host</Button>
                     </form>}
                 </div>
               </section>
@@ -236,9 +246,9 @@ export default function ClientView() {
                   ) : <>
                     <div className="space-y-2"><Label htmlFor="attendee-name">Your name</Label><Input id="attendee-name" autoComplete="name" required value={name} onChange={e => setName(e.target.value)} placeholder="Name used on the class roster" data-testid="input-attendee-name" /></div>
                     <div className="space-y-2"><Label htmlFor="attendee-identifier">Roster ID <span className="font-normal text-muted-foreground">Optional</span></Label><Input id="attendee-identifier" value={identifier} onChange={e => setIdentifier(e.target.value)} placeholder="If your host provided one" data-testid="input-attendee-identifier" /></div>
-                    <p className="text-xs leading-5 text-muted-foreground">This browser can remember your details for later sessions in this class. Your details are not added to or synced with the host’s roster.</p>
+                    <p className="text-xs leading-5 text-muted-foreground">This browser can remember your details for later sessions in this class. The host-managed roster remains unchanged.</p>
                   </>}
-                  <p className="rounded-lg border border-border bg-background px-3 py-2.5 text-[11px] leading-5 text-muted-foreground">Your name and optional identifier are sent with this check-in. Saved details stay on this device; another class or event uses a separate profile.</p>
+                  <p className="rounded-lg border border-border bg-background px-3 py-2.5 text-[11px] leading-5 text-muted-foreground">Your name and roster identifier are checked against this class roster. Saved profile details stay on this device; another class uses a separate profile.</p>
                   {localProfileMessage && <p className="rounded-lg bg-accent/15 px-3 py-2 text-xs" data-testid="status-local-profile">{localProfileMessage}</p>}
                   <div className="flex flex-col-reverse gap-2 border-t border-border pt-4 sm:flex-row sm:items-center sm:justify-between">
                     <Button type="button" variant="ghost" onClick={() => setSelected(false)} data-testid="button-back-to-session">Back to session</Button>
@@ -262,8 +272,8 @@ export default function ClientView() {
                     </div>
                   ) : <p className="mt-2 text-sm leading-6 text-muted-foreground">Enter the short code shared by the host. We’ll show the matching class and meeting before asking for your details.</p>}
                 </div>
-                {!activeSession && !loading && <div className="mb-5 rounded-xl border border-dashed border-border bg-muted/30 px-4 py-6 text-center" data-testid="empty-active-session"><span className="mx-auto grid h-10 w-10 place-items-center rounded-xl bg-secondary text-primary"><CalendarDays className="h-5 w-5" /></span><p className="mt-3 font-display font-extrabold">No session is open right now</p><p className="mt-1 text-xs text-muted-foreground">Ask the host to start check-in, then check again.</p></div>}
-                 {activeSession && !hasClearSessionIdentity ? null : <div className="space-y-2"><Label htmlFor="join-code">Session code</Label><div className="flex flex-col gap-2 min-[420px]:flex-row"><Input id="join-code" autoCapitalize="characters" value={code} onChange={e => setCode(e.target.value)} placeholder="Short code from the host" data-testid="input-join-code" /><Button type="button" onClick={verifyCode} disabled={!canJoin || !code.trim()} className="min-h-11 shrink-0 gap-2" data-testid="button-verify-session"><Check className="h-4 w-4" /> Verify session</Button></div></div>}
+                {!activeSession && !loading && <div className="mb-5 rounded-xl border border-dashed border-border bg-muted/30 px-4 py-6 text-center" data-testid="empty-active-session"><span className="mx-auto grid h-10 w-10 place-items-center rounded-xl bg-secondary text-primary"><CalendarDays className="h-5 w-5" /></span><p className="mt-3 font-display font-extrabold">Enter the host’s session code</p><p className="mt-1 text-xs text-muted-foreground">The matching class and session will be checked before you enter your details.</p></div>}
+                  {activeSession && !hasClearSessionIdentity ? null : <div className="space-y-2"><Label htmlFor="join-code">Session code</Label><div className="flex flex-col gap-2 min-[420px]:flex-row"><Input id="join-code" autoCapitalize="characters" value={code} onChange={e => setCode(e.target.value)} placeholder="Short code from the host" data-testid="input-join-code" /><Button type="button" onClick={() => void verifyCode()} disabled={verifying || !code.trim()} className="min-h-11 shrink-0 gap-2" data-testid="button-verify-session">{verifying ? <LoaderCircle className="h-4 w-4 animate-spin" /> : <Check className="h-4 w-4" />} Verify session</Button></div></div>}
                 <div className="mt-5 flex flex-col gap-3 border-t border-border pt-4 sm:flex-row sm:items-center sm:justify-between"><p className="max-w-md text-xs leading-5 text-muted-foreground">A session link can fill in this code for you. No attendee account is needed.</p><Button variant="ghost" size="sm" onClick={() => void loadActiveSession()} disabled={loading} className="gap-2 self-start" data-testid="button-refresh-session"><RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} /> Check again</Button></div>
               </section>
             )}

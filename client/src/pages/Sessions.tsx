@@ -8,7 +8,7 @@ import { AttendSyncFrame } from "@/components/AttendSyncFrame";
 import { LoginModal } from "@/components/LoginModal";
 import { useServerAPI } from "@/hooks/use-server-api";
 import { useServerAuth } from "@/hooks/use-server-auth";
-import { ClassSeries, LocalException, Participant, SessionRecord, readExceptions, readParticipants, readSeries } from "@/lib/attendsync-local";
+import { ClassSeries, LocalException, Participant, SessionRecord } from "@/lib/attendsync-local";
 import { checkinMatchesParticipant, getCheckinName, getCheckinStatus, getCheckinTimestamp } from "@/lib/attendance";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -25,7 +25,11 @@ type CheckinRecord = {
   data?: Record<string, unknown>;
 };
 
-type SessionSummary = SessionRecord & { checkins?: CheckinRecord[] };
+type SessionSummary = SessionRecord & {
+  checkins?: CheckinRecord[];
+  exceptions?: LocalException[];
+  expectedParticipants?: Array<Pick<Participant, "id" | "name" | "identifier">>;
+};
 
 function checkinTime(value: number | string | undefined) {
   return getCheckinTimestamp(value) ?? Number.POSITIVE_INFINITY;
@@ -57,10 +61,10 @@ export default function SessionsPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [busyId, setBusyId] = useState("");
-  const [classSeries] = useState<ClassSeries[]>(() => readSeries());
-  const [participants] = useState<Participant[]>(() => readParticipants());
-  const [exceptions] = useState<LocalException[]>(() => readExceptions());
-  const [reportClassId, setReportClassId] = useState(() => readSeries()[0]?.id || "");
+  const [classSeries, setClassSeries] = useState<ClassSeries[]>([]);
+  const [participants, setParticipants] = useState<Participant[]>([]);
+  const [exceptions, setExceptions] = useState<LocalException[]>([]);
+  const [reportClassId, setReportClassId] = useState("");
   const [rangeStart, setRangeStart] = useState("");
   const [rangeEnd, setRangeEnd] = useState("");
 
@@ -69,17 +73,40 @@ export default function SessionsPage() {
     setLoading(true);
     setError("");
     try {
-      const rows = await apiGet(`/api/sessions?hostId=${encodeURIComponent(user.id)}`);
+      const [rows, classes] = await Promise.all([
+        apiGet("/api/sessions"),
+        apiGet("/api/classes?includeArchived=true"),
+      ]);
+      const availableClasses = Array.isArray(classes) ? classes as ClassSeries[] : [];
+      setClassSeries(availableClasses);
+      setReportClassId(current => availableClasses.some(item => item.id === current) ? current : availableClasses[0]?.id || "");
       const valid: SessionSummary[] = (Array.isArray(rows) ? rows : []).filter((item: SessionRecord | null): item is SessionRecord => !!item?.id)
         .sort((left: SessionRecord, right: SessionRecord) => new Date(right.createdAt || right.startTime).getTime() - new Date(left.createdAt || left.startTime).getTime());
-      const enriched = await Promise.all(valid.map(async item => {
-        try {
-          const records = await apiGet(`/api/checkins/${encodeURIComponent(item.id)}`);
-          return { ...item, checkins: Array.isArray(records) ? records as CheckinRecord[] : [] };
-        } catch {
-          return { ...item, checkins: [] };
-        }
-      }));
+      const [rosters, enriched] = await Promise.all([
+        Promise.all(availableClasses.map(item =>
+          apiGet(`/api/classes/${encodeURIComponent(item.id)}/participants?includeInactive=true`),
+        )),
+        Promise.all(valid.map(async item => {
+          const details = await apiGet(`/api/sessions/${encodeURIComponent(item.id)}/details`);
+          return {
+            ...(details?.session || item),
+            checkins: Array.isArray(details?.checkins) ? details.checkins as CheckinRecord[] : [],
+            exceptions: Array.isArray(details?.exceptions) ? details.exceptions as LocalException[] : [],
+          } as SessionSummary;
+        })),
+      ]);
+      const serverParticipants = rosters.flatMap(rows => Array.isArray(rows) ? rows as Participant[] : []);
+      const snapshotParticipants = enriched.flatMap(session => (session.expectedParticipants || []).map(person => ({
+        ...person,
+        classId: session.classId,
+        active: true,
+      } as Participant)));
+      const byId = new Map<string, Participant>();
+      for (const person of [...serverParticipants, ...snapshotParticipants]) {
+        if (!byId.has(person.id)) byId.set(person.id, person);
+      }
+      setParticipants(Array.from(byId.values()));
+      setExceptions(enriched.flatMap(session => session.exceptions || []));
       setSessions(enriched);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "We could not load your sessions.");
@@ -94,7 +121,6 @@ export default function SessionsPage() {
   const activeCount = sessions.filter(item => item.status === "active" || item.status === "paused").length;
   const completedCount = sessions.filter(item => item.status === "completed").length;
   const reportClass = classSeries.find(item => item.id === reportClassId);
-  const reportRoster = participants.filter(person => person.classId === reportClassId && person.active);
   const reportSessions = sessions.filter(session => {
     if (session.classId !== reportClassId || session.status !== "completed") return false;
     const date = new Date(sessionTimestamp(session));
@@ -102,12 +128,25 @@ export default function SessionsPage() {
     if (rangeEnd && date >= new Date(new Date(`${rangeEnd}T00:00:00`).getTime() + 86_400_000)) return false;
     return true;
   }).sort((left, right) => sessionTimestamp(right) - sessionTimestamp(left));
+  const currentRoster = participants.filter(person => person.classId === reportClassId && person.active);
+  const historicRoster = reportSessions.flatMap(session => (session.expectedParticipants || []).map(person => ({
+    ...person,
+    classId: session.classId,
+    active: true,
+  } as Participant)));
+  const rosterById = new Map<string, Participant>();
+  for (const person of [...currentRoster, ...historicRoster]) {
+    if (!rosterById.has(person.id)) rosterById.set(person.id, person);
+  }
+  const reportRoster = Array.from(rosterById.values());
   const participantReports = reportRoster.map(participant => {
     let eligible = 0;
     let attended = 0;
     let late = 0;
     let excused = 0;
     for (const session of reportSessions) {
+      const snapshot = session.expectedParticipants;
+      if (snapshot?.length && !snapshot.some(item => item.id === participant.id)) continue;
       const exception = exceptions.find(item => item.sessionId === session.id && item.participantId === participant.id);
       if (exception?.status === "excused") {
         excused += 1;
@@ -130,7 +169,10 @@ export default function SessionsPage() {
     excused: totals.excused + person.excused,
   }), { eligible: 0, attended: 0, late: 0, absent: 0, excused: 0 });
   const sessionReports = reportSessions.map(session => {
-    const eligiblePeople = reportRoster.filter(person => !exceptions.some(
+    const sessionRoster = session.expectedParticipants?.length
+      ? session.expectedParticipants.map(person => ({ ...person, classId: session.classId, active: true } as Participant))
+      : reportRoster;
+    const eligiblePeople = sessionRoster.filter(person => !exceptions.some(
       exception => exception.sessionId === session.id
         && exception.participantId === person.id
         && exception.status === "excused",
@@ -140,7 +182,7 @@ export default function SessionsPage() {
       checkin: firstCheckinForParticipant(session, person),
     })).filter(item => item.checkin);
     const late = checkedIn.filter(item => getCheckinStatus(item.checkin!, session) === "late").length;
-    const excused = reportRoster.length - eligiblePeople.length;
+    const excused = sessionRoster.length - eligiblePeople.length;
     return {
       session,
       eligible: eligiblePeople.length,
@@ -152,7 +194,9 @@ export default function SessionsPage() {
       onTimeRate: checkedIn.length ? Math.round((checkedIn.length - late) / checkedIn.length * 100) : null,
     };
   });
-  const participantSessionDetails = reportRoster.flatMap(person => reportSessions.map(session => {
+  const participantSessionDetails = reportRoster.flatMap(person => reportSessions.filter(session =>
+    !session.expectedParticipants?.length || session.expectedParticipants.some(item => item.id === person.id),
+  ).map(session => {
     const excused = exceptions.some(item => item.sessionId === session.id && item.participantId === person.id && item.status === "excused");
     const checkin = firstCheckinForParticipant(session, person);
     const status = excused ? "Excused" : checkin ? getCheckinStatus(checkin, session) === "late" ? "Late" : "Present" : "Absent";

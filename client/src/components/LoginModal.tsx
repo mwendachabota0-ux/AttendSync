@@ -72,8 +72,8 @@ export function LoginModal({ onClose }: LoginModalProps) {
       return;
     }
     
-    if (registerForm.password.length < 4) {
-      setLocalError("Password must be at least 4 characters long");
+    if (registerForm.password.length < 12) {
+      setLocalError("Use a password with at least 12 characters");
       return;
     }
     
@@ -181,11 +181,14 @@ export function LoginModal({ onClose }: LoginModalProps) {
                   <Input
                     id="register-password"
                     type="password"
+                    minLength={12}
+                    autoComplete="new-password"
                     value={registerForm.password}
                     onChange={(e) => setRegisterForm({ ...registerForm, password: e.target.value })}
                     required
                     disabled={isLoading}
                   />
+                  <p className="text-xs text-muted-foreground">Use at least 12 characters.</p>
                 </div>
                 <div className="space-y-2">
                   <Label htmlFor="register-confirm">Confirm Password</Label>

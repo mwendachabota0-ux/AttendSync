@@ -11,8 +11,8 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { Badge } from "@/components/ui/badge";
-import { ClassSeries, CorrectionAudit, CorrectionRequest, LocalException, Participant, SessionRecord, makeId, readCorrectionAudits, readCorrections, readExceptions, readParticipants, readSeries, saveCorrectionAudits, saveCorrections, saveExceptions, saveSeries } from "@/lib/attendsync-local";
-import { getCheckinStatus } from "@/lib/attendance";
+import { ClassSeries, CorrectionAudit, CorrectionRequest, LocalException, Participant, SessionRecord } from "@/lib/attendsync-local";
+import { checkinMatchesParticipant, getCheckinStatus } from "@/lib/attendance";
 
 type CheckinRecord = {
   id: string;
@@ -30,12 +30,12 @@ const localDateTime = () => new Date(Date.now() - new Date().getTimezoneOffset()
 const textName = (row: CheckinRecord) => row.clientName || String(row.data?.Name || row.data?.["Full Name"] || "Attendee");
 
 export default function HostDashboard() {
-  const { isAuthenticated, user, logout } = useServerAuth();
+  const { isAuthenticated, logout } = useServerAuth();
   const { get: apiGet, post: apiPost, patch: apiPatch } = useServerAPI();
   const [session, setSession] = useState<SessionRecord | null>(null);
   const [checkins, setCheckins] = useState<CheckinRecord[]>([]);
-  const [series, setSeries] = useState<ClassSeries[]>(() => readSeries());
-  const [participants] = useState<Participant[]>(() => readParticipants());
+  const [series, setSeries] = useState<ClassSeries[]>([]);
+  const [participants, setParticipants] = useState<Participant[]>([]);
   const [seriesId, setSeriesId] = useState("");
   const [title, setTitle] = useState("");
   const [newSeriesName, setNewSeriesName] = useState("");
@@ -43,9 +43,8 @@ export default function HostDashboard() {
   const [lateThreshold, setLateThreshold] = useState("10");
   const [announcement, setAnnouncement] = useState("");
   const [announcementDraft, setAnnouncementDraft] = useState("");
-  const [corrections, setCorrections] = useState<CorrectionRequest[]>(() => readCorrections());
-  const [correctionAudits, setCorrectionAudits] = useState<CorrectionAudit[]>(() => readCorrectionAudits());
-  const [exceptions, setExceptions] = useState<LocalException[]>(() => readExceptions());
+  const [corrections, setCorrections] = useState<CorrectionRequest[]>([]);
+  const [exceptions, setExceptions] = useState<LocalException[]>([]);
   const [loading, setLoading] = useState(false);
   const [starting, setStarting] = useState(false);
   const [savingAnnouncement, setSavingAnnouncement] = useState(false);
@@ -59,11 +58,13 @@ export default function HostDashboard() {
 
   const loadCheckins = useCallback(async (sessionRecord: SessionRecord) => {
     try {
-      const rows = await apiGet(`/api/checkins/${encodeURIComponent(sessionRecord.id)}`);
-      const audits = readCorrectionAudits();
-      setCorrectionAudits(audits);
-      setCheckins((Array.isArray(rows) ? rows : []).map((row: CheckinRecord) => {
-        const audit = audits.find(item => item.sessionId === sessionRecord.id && item.checkinId === row.id);
+      const details = await apiGet(`/api/sessions/${encodeURIComponent(sessionRecord.id)}/details`);
+      const rows = Array.isArray(details?.checkins) ? details.checkins : [];
+      const audits: CorrectionAudit[] = Array.isArray(details?.correctionAudits) ? details.correctionAudits as CorrectionAudit[] : [];
+      setExceptions(Array.isArray(details?.exceptions) ? details.exceptions as LocalException[] : []);
+      setCorrections(Array.isArray(details?.correctionRequests) ? details.correctionRequests as CorrectionRequest[] : []);
+      setCheckins(rows.map((row: CheckinRecord) => {
+        const audit = audits.find(item => item.checkinId === row.id);
         const merged = audit ? { ...row, status: audit.status, correction: audit } : row;
         return { ...merged, status: getCheckinStatus(merged, sessionRecord) };
       }));
@@ -76,16 +77,28 @@ export default function HostDashboard() {
     setLoading(true);
     setError("");
     try {
-      const result = await apiGet("/api/session/active");
+      const [classes, result] = await Promise.all([
+        apiGet("/api/classes"),
+        apiGet("/api/host/session/active"),
+      ]);
+      const availableClasses = Array.isArray(classes) ? classes as ClassSeries[] : [];
+      setSeries(availableClasses);
       const record = result?.session as SessionRecord | null;
       if (record && record.status !== "completed") {
         setSession(record);
+        const roster = await apiGet(`/api/classes/${encodeURIComponent(record.classId)}/participants?includeInactive=true`);
+        setParticipants(Array.isArray(roster) ? roster as Participant[] : []);
+        setSeriesId(record.classId);
         setAnnouncement(record.announcement || "");
         setAnnouncementDraft(record.announcement || "");
         await loadCheckins(record);
       } else {
         setSession(null);
         setCheckins([]);
+        setExceptions([]);
+        setCorrections([]);
+        setParticipants([]);
+        setSeriesId(current => availableClasses.some(item => item.id === current) ? current : availableClasses[0]?.id || "");
       }
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "We could not restore the active session.");
@@ -115,28 +128,35 @@ export default function HostDashboard() {
     setStarting(true);
     setError("");
     const createdAt = Date.now();
-    const sessionId = makeId();
-    const joinCode = Math.random().toString(36).slice(2, 8).toUpperCase();
     const time = new Date(startTime).getTime();
     try {
       let classId = chosen?.id;
       if (!chosen) {
-        const localSeries: ClassSeries = { id: makeId(), name: className, description: "Created while setting up a one-off session.", location: "", createdAt: new Date().toISOString() };
-        const next = [localSeries, ...series];
-        saveSeries(next);
-        setSeries(next);
-        classId = localSeries.id;
-        setSeriesId(localSeries.id);
+        const createdClass = await apiPost("/api/classes", {
+          name: className,
+          description: "Created while setting up a one-off session.",
+          location: "",
+        }) as ClassSeries;
+        setSeries(current => [createdClass, ...current]);
+        setSeriesId(createdClass.id);
+        setNewSeriesName("");
+        setError("Class created. Add participants to its roster before opening check-in.");
+        return;
       }
-      const payload: SessionRecord = {
-        id: sessionId, classId: classId || "", className, title: title.trim(),
+      const roster = await apiGet(`/api/classes/${encodeURIComponent(classId || "")}/participants`) as Participant[];
+      if (!Array.isArray(roster) || roster.length === 0) {
+        setError("Add at least one participant to this class roster before opening check-in.");
+        return;
+      }
+      const payload = {
+        classId: classId || "",
+        title: title.trim(),
         startTime: Number.isFinite(time) ? time : createdAt,
-        lateThreshold: Math.max(0, Number(lateThreshold) || 0), status: "active", joinCode,
-        hostId: user?.id, hostName: title.trim(), createdAt,
+        lateThreshold: Math.max(0, Number(lateThreshold) || 0),
       };
       const created = await apiPost("/api/sessions", payload) as SessionRecord;
-      const started = { ...payload, ...(created || {}), joinCode: created?.joinCode || joinCode, className: created?.className || className, title: created?.title || title.trim() };
-      setSession(started);
+      setSession(created);
+      setParticipants(roster);
       setCheckins([]);
       setAnnouncement("");
       setAnnouncementDraft("");
@@ -153,10 +173,9 @@ export default function HostDashboard() {
     if (!session) return;
     setLoading(true);
     setError("");
-    const updated = { ...session, status, ...(status === "completed" ? { stoppedAt: Date.now() } : {}) };
     try {
-      const saved = await apiPatch(`/api/sessions/${encodeURIComponent(session.id)}`, updated) as SessionRecord;
-      setSession({ ...updated, ...(saved || {}) });
+      const saved = await apiPatch(`/api/sessions/${encodeURIComponent(session.id)}`, { status }) as SessionRecord;
+      setSession({ ...session, ...saved });
       if (status === "completed") setFeedback("Session closed. Check-in records remain in session history.");
       else setFeedback(status === "paused" ? "Check-in paused." : "Check-in resumed.");
     } catch (cause) {
@@ -171,10 +190,9 @@ export default function HostDashboard() {
     if (!session) return;
     setSavingAnnouncement(true);
     setError("");
-    const updated = { ...session, announcement: announcementDraft.trim() };
     try {
-      const saved = await apiPatch(`/api/sessions/${encodeURIComponent(session.id)}`, updated) as SessionRecord;
-      const merged = { ...updated, ...(saved || {}) };
+      const saved = await apiPatch(`/api/sessions/${encodeURIComponent(session.id)}`, { announcement: announcementDraft.trim() }) as SessionRecord;
+      const merged = { ...session, ...saved };
       setSession(merged);
       setAnnouncement(merged.announcement || "");
       setFeedback("Announcement saved to this session.");
@@ -189,50 +207,45 @@ export default function HostDashboard() {
     const nextStatus = row.status === "late" ? "present" : "late";
     const reason = window.prompt(`Change ${textName(row)} from ${row.status || "present"} to ${nextStatus}. Add a reason for the register:`);
     if (!reason?.trim()) return;
-    const correction = { reason: reason.trim(), changedAt: new Date().toISOString(), changedBy: user?.username || "Host", previousStatus: row.status || "present" };
     try {
-      const updated = await apiPatch(`/api/checkins/${encodeURIComponent(row.id)}`, { status: nextStatus, manualOverride: true, correction }) as CheckinRecord;
-      const audit: CorrectionAudit = { id: makeId(), sessionId: session?.id || "", checkinId: row.id, previousStatus: correction.previousStatus, status: nextStatus, reason: correction.reason, changedAt: correction.changedAt, changedBy: correction.changedBy };
-      const nextAudits = [audit, ...correctionAudits.filter(item => !(item.sessionId === audit.sessionId && item.checkinId === audit.checkinId))];
-      setCheckins(current => current.map(item => item.id === row.id ? { ...item, ...(updated || {}), status: nextStatus, manualOverride: true, correction: audit } : item));
-      try {
-        saveCorrectionAudits(nextAudits);
-        setCorrectionAudits(nextAudits);
-        setFeedback(`${textName(row)} updated to ${nextStatus}. The change and reason are visible in this register.`);
-      } catch {
-        setError(`${textName(row)} was updated by the service, but this browser could not retain the correction reason.`);
-      }
+      const updated = await apiPatch(`/api/checkins/${encodeURIComponent(row.id)}`, { status: nextStatus, reason: reason.trim() }) as CheckinRecord;
+      setCheckins(current => current.map(item => item.id === row.id ? { ...item, ...updated, status: nextStatus, manualOverride: true } : item));
+      setFeedback(`${textName(row)} updated to ${nextStatus}. The change and reason are saved to the session audit.`);
+      if (session) await loadCheckins(session);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "The check-in could not be corrected.");
     }
   };
 
-  const setAbsenceStatus = (person: Participant, status: "absent" | "excused") => {
+  const setAbsenceStatus = async (person: Participant, status: "absent" | "excused") => {
     const previous = exceptions.find(row => row.sessionId === session?.id && row.participantId === person.id);
     const reason = window.prompt(`${previous ? `Change ${person.name} from ${previous.status} to ${status}` : `${status === "excused" ? "Excuse" : "Mark absent"} for ${person.name}`}. A reason is required:`);
     if (!reason?.trim()) {
       setError("A reason is required for every attendance correction.");
       return;
     }
-    const item: LocalException = { id: makeId(), sessionId: session?.id || "", participantId: person.id, participantName: person.name, status, reason: reason.trim(), changedAt: new Date().toISOString(), previousStatus: previous?.status, changedBy: user?.username || "Host" };
-    const remaining = exceptions.filter(row => !(row.sessionId === item.sessionId && row.participantId === item.participantId));
-    const next = [item, ...remaining];
+    if (!session) return;
     try {
-      saveExceptions(next); setExceptions(next);
-      setFeedback(`${person.name} marked ${status}. This exception is saved in this browser only.`);
-    } catch {
-      setError("This browser could not save the local exception.");
+      const saved = await apiPost(`/api/sessions/${encodeURIComponent(session.id)}/exceptions`, {
+        participantId: person.id,
+        status,
+        reason: reason.trim(),
+      }) as LocalException;
+      setExceptions(current => [saved, ...current.filter(row => !(row.sessionId === saved.sessionId && row.participantId === saved.participantId))]);
+      setFeedback(`${person.name} marked ${status}. The reason is saved in the session audit.`);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "The attendance exception could not be saved.");
     }
   };
 
-  const reviewCorrection = (request: CorrectionRequest, status: "approved" | "rejected") => {
+  const reviewCorrection = async (request: CorrectionRequest, status: "approved" | "rejected") => {
     const reviewNote = window.prompt(`Add a review note for ${request.participantName} (optional):`) || "";
-    const next = corrections.map(item => item.id === request.id ? { ...item, status, reviewNote, reviewedAt: new Date().toISOString() } : item);
     try {
-      saveCorrections(next); setCorrections(next);
-      setFeedback(`Request marked ${status}. Review state is saved in this browser only.`);
-    } catch {
-      setError("This browser could not save the review state.");
+      const saved = await apiPatch(`/api/correction-requests/${encodeURIComponent(request.id)}`, { status, reviewNote }) as CorrectionRequest;
+      setCorrections(current => current.map(item => item.id === saved.id ? saved : item));
+      setFeedback(`Request marked ${status}. The review decision is saved to the session record.`);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "The correction request could not be reviewed.");
     }
   };
 
@@ -249,8 +262,8 @@ export default function HostDashboard() {
 
   if (!isAuthenticated) return <LoginModal />;
 
-  const sessionParticipants = activeSeries ? participants.filter(person => person.classId === activeSeries.id && person.active) : [];
-  const checkedNames = new Set(checkins.map(row => textName(row).trim().toLowerCase()));
+  const snapshot = Array.isArray(session?.expectedParticipants) ? session.expectedParticipants as Participant[] : null;
+  const sessionParticipants = snapshot || (activeSeries ? participants.filter(person => person.classId === activeSeries.id) : []);
   const activeExceptions = exceptions.filter(row => row.sessionId === session?.id);
   const presentCount = checkins.filter(row => row.status !== "late").length;
   const lateCount = checkins.filter(row => row.status === "late").length;
@@ -258,7 +271,7 @@ export default function HostDashboard() {
   const visibleCheckins = checkins.filter(row => !searchValue || `${textName(row)} ${row.data?.Identifier || ""}`.toLocaleLowerCase().includes(searchValue));
   const pendingCorrections = corrections.filter(row => row.sessionId === session?.id && row.status === "pending");
   const reviewedCorrections = corrections.filter(row => row.sessionId === session?.id && row.status !== "pending").slice(0, 4);
-  const rosterRows = sessionParticipants.filter(person => !checkedNames.has(person.name.trim().toLowerCase())).map(person => {
+  const rosterRows = sessionParticipants.filter(person => !checkins.some(row => checkinMatchesParticipant(row, person))).map(person => {
     const exception = activeExceptions.find(row => row.participantId === person.id);
     return { person, exception };
   });
@@ -295,7 +308,7 @@ export default function HostDashboard() {
             <section className="rounded-2xl border border-border bg-secondary/45 p-5 sm:p-6"><p className="font-data text-[10px] uppercase tracking-[.16em] text-muted-foreground">Before you open the door</p><h2 className="mt-2 font-display text-xl font-extrabold">What attendees will see</h2><div className="mt-4 space-y-3">
               {["Confirm the correct class and session", "Enter their name without an account", "Receive a timestamped confirmation"].map((text, index) => <div key={text} className="flex gap-3"><span className="font-data text-xs text-primary">0{index + 1}</span><p className="text-sm">{text}</p></div>)}
             </div></section>
-            <section className="rounded-2xl border border-border bg-card p-5 sm:p-6"><div className="flex items-center gap-2"><UsersRound className="h-4 w-4 text-primary" /><h2 className="font-display font-extrabold">Roster status</h2></div><p className="mt-2 text-sm leading-6 text-muted-foreground">{series.length ? `${series.length} browser-local class ${series.length === 1 ? "series" : "series"} available.` : "No class or event series yet."} Roster entries live in this browser only and are not synced to session records.</p><Link href="/classes" className="mt-4 inline-flex text-xs font-bold text-primary underline-offset-4 hover:underline" data-testid="link-host-classes">Manage classes <span aria-hidden="true">→</span></Link></section>
+            <section className="rounded-2xl border border-border bg-card p-5 sm:p-6"><div className="flex items-center gap-2"><UsersRound className="h-4 w-4 text-primary" /><h2 className="font-display font-extrabold">Roster status</h2></div><p className="mt-2 text-sm leading-6 text-muted-foreground">{series.length ? `${series.length} class ${series.length === 1 ? "series" : "series"} available.` : "No class or event series yet."} Session rosters are saved as snapshots for accurate history.</p><Link href="/classes" className="mt-4 inline-flex text-xs font-bold text-primary underline-offset-4 hover:underline" data-testid="link-host-classes">Manage classes <span aria-hidden="true">→</span></Link></section>
           </aside>
         </section> : (
           <>
@@ -311,7 +324,7 @@ export default function HostDashboard() {
               <div className="grid gap-px bg-border sm:grid-cols-3">
                 {[{ label: "Present", value: presentCount, tone: "bg-primary/10 text-primary" }, { label: "Late", value: lateCount, tone: "bg-accent/20 text-accent-foreground" }, { label: "Not checked in", value: rosterRows.filter(row => !row.exception).length, tone: "bg-muted text-muted-foreground" }].map(item => <div key={item.label} className="flex items-center justify-between bg-card px-5 py-4 sm:px-7" data-testid={`stat-${item.label.toLowerCase().replaceAll(" ", "-")}`}><span className="text-xs font-semibold text-muted-foreground">{item.label}</span><span className={`grid min-w-10 place-items-center rounded-lg px-2.5 py-1.5 font-data text-lg font-medium ${item.tone}`}>{item.value}</span></div>)}
               </div>
-              {session.status === "completed" && <p className="border-t border-border bg-muted/30 px-5 py-3 text-xs text-muted-foreground">Session closed. Not checked in, absent, and excused are shown only where a local roster is available; exceptions are browser-only.</p>}
+              {session.status === "completed" && <p className="border-t border-border bg-muted/30 px-5 py-3 text-xs text-muted-foreground">Session closed. The session roster, check-ins, exceptions, and correction reasons are retained with this session record.</p>}
             </section>
             {sessionIdentityIncomplete && <div role="alert" className="mt-4 rounded-xl border border-accent/30 bg-accent/10 px-4 py-3 text-sm" data-testid="status-session-identity-incomplete"><p className="font-bold">This session needs clear names before attendees join.</p><p className="mt-1 text-xs leading-5 text-muted-foreground">The active record is missing the class or meeting name. Close it, then start a new session with both names so attendees know what they are checking into.</p></div>}
 
@@ -334,7 +347,7 @@ export default function HostDashboard() {
                     {session.status === "completed" && (!exception ? <div className="flex gap-1"><Button variant="ghost" size="sm" onClick={() => setAbsenceStatus(person, "absent")} data-testid={`button-mark-absent-${person.id}`}>Absent</Button><Button variant="ghost" size="sm" onClick={() => setAbsenceStatus(person, "excused")} data-testid={`button-mark-excused-${person.id}`}>Excuse</Button></div> : <Button variant="ghost" size="sm" onClick={() => setAbsenceStatus(person, exception.status === "excused" ? "absent" : "excused")} data-testid={`button-correct-exception-${person.id}`}>Change status</Button>)}
                   </article>)}
                 </div>}
-                <p className="border-t border-border bg-muted/30 px-5 py-3 text-[11px] leading-5 text-muted-foreground sm:px-6" data-testid="note-correction-storage">Organizer changes send the reason with the supported check-in update. A copy is kept in this browser so the correction stays visible if the service does not return its note.</p>
+                <p className="border-t border-border bg-muted/30 px-5 py-3 text-[11px] leading-5 text-muted-foreground sm:px-6" data-testid="note-correction-storage">Status changes and required reasons are saved to this session's audit record.</p>
                 {sessionParticipants.length === 0 && <p className="border-t border-border bg-muted/30 px-5 py-3 text-[11px] leading-5 text-muted-foreground sm:px-6">The class roster is not available from the session service. “Not checked in” totals and absences cannot be calculated without that expected roster.</p>}
               </section>
 
@@ -361,8 +374,8 @@ export default function HostDashboard() {
 
                 <section className="rounded-2xl border border-accent/25 bg-accent/[.08] p-5 sm:p-6" data-testid="panel-corrections">
                   <div className="flex items-center justify-between gap-3"><div><p className="font-data text-[10px] uppercase tracking-[.15em] text-muted-foreground">Review queue</p><h2 className="mt-1 font-display text-lg font-extrabold">Correction requests</h2></div><span className="grid h-9 min-w-9 place-items-center rounded-lg bg-accent/20 font-data text-sm">{pendingCorrections.length}</span></div>
-                  <p className="mt-2 text-[11px] leading-5 text-muted-foreground">Requests and review notes are browser-local in this MVP, not delivered between attendee and host devices. Review does not change the server check-in record.</p>
-                  {pendingCorrections.length ? <div className="mt-4 space-y-3">{pendingCorrections.map(request => <article key={request.id} className="rounded-xl border border-border bg-card p-3" data-testid={`row-correction-request-${request.id}`}><p className="text-sm font-bold">{request.participantName}</p><p className="mt-1 text-xs leading-5 text-muted-foreground">{request.reason}</p><p className="mt-2 font-data text-[10px] text-muted-foreground">Submitted {new Date(request.submittedAt).toLocaleString()}</p><div className="mt-3 flex gap-2"><Button size="sm" onClick={() => reviewCorrection(request, "approved")} data-testid={`button-approve-correction-${request.id}`}><Check className="mr-1 h-3.5 w-3.5" />Review as approved</Button><Button size="sm" variant="outline" onClick={() => reviewCorrection(request, "rejected")} data-testid={`button-reject-correction-${request.id}`}>Decline</Button></div></article>)}</div> : <p className="mt-4 rounded-xl border border-dashed border-border px-3 py-4 text-center text-xs text-muted-foreground" data-testid="empty-corrections">No pending requests in this browser.</p>}
+                  <p className="mt-2 text-[11px] leading-5 text-muted-foreground">Requests and review decisions are shared with the organizer account. Approving a request records the decision; use the register correction to change the attendance status.</p>
+                  {pendingCorrections.length ? <div className="mt-4 space-y-3">{pendingCorrections.map(request => <article key={request.id} className="rounded-xl border border-border bg-card p-3" data-testid={`row-correction-request-${request.id}`}><p className="text-sm font-bold">{request.participantName}</p><p className="mt-1 text-xs leading-5 text-muted-foreground">{request.reason}</p><p className="mt-2 font-data text-[10px] text-muted-foreground">Submitted {new Date(request.submittedAt).toLocaleString()}</p><div className="mt-3 flex gap-2"><Button size="sm" onClick={() => void reviewCorrection(request, "approved")} data-testid={`button-approve-correction-${request.id}`}><Check className="mr-1 h-3.5 w-3.5" />Review as approved</Button><Button size="sm" variant="outline" onClick={() => void reviewCorrection(request, "rejected")} data-testid={`button-reject-correction-${request.id}`}>Decline</Button></div></article>)}</div> : <p className="mt-4 rounded-xl border border-dashed border-border px-3 py-4 text-center text-xs text-muted-foreground" data-testid="empty-corrections">No pending requests for this session.</p>}
                   {!!reviewedCorrections.length && <div className="mt-4 border-t border-border pt-3" data-testid="reviewed-corrections"><p className="mb-2 font-data text-[10px] uppercase tracking-[.12em] text-muted-foreground">Recently reviewed here</p><div className="space-y-2">{reviewedCorrections.map(request => <div key={request.id} className="rounded-lg border border-border/70 bg-card px-3 py-2" data-testid={`row-reviewed-correction-${request.id}`}><div className="flex items-center justify-between gap-3"><p className="truncate text-xs font-bold">{request.participantName}</p><Badge variant="outline" className="shrink-0 capitalize">{request.status}</Badge></div><p className="mt-1 text-[10px] leading-4 text-muted-foreground">{request.reason}</p>{request.reviewNote && <p className="mt-1 text-[10px] leading-4 text-muted-foreground">Review note: {request.reviewNote}</p>}</div>)}</div></div>}
                 </section>
               </aside>

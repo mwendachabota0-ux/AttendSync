@@ -4,7 +4,7 @@ import { fileURLToPath } from 'url';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
-const DB_PATH = path.join(__dirname, '../data/attend_sync.db');
+const DB_PATH = process.env.ATTENDSYNC_DB_PATH || path.join(__dirname, '../data/attend_sync.db');
 export const db = new Database(DB_PATH);
 
 export function initDb() {
@@ -69,5 +69,70 @@ export function initDb() {
       detection_count INTEGER DEFAULT 1,
       status TEXT DEFAULT 'present'
     );
+    CREATE TABLE IF NOT EXISTS class_series (
+      id TEXT PRIMARY KEY,
+      host_id TEXT NOT NULL,
+      name TEXT NOT NULL,
+      description TEXT NOT NULL DEFAULT '',
+      location TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL,
+      archived INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE INDEX IF NOT EXISTS class_series_by_host ON class_series(host_id, archived, created_at);
+    CREATE TABLE IF NOT EXISTS participants (
+      id TEXT PRIMARY KEY,
+      host_id TEXT NOT NULL,
+      class_id TEXT NOT NULL,
+      name TEXT NOT NULL,
+      identifier TEXT NOT NULL DEFAULT '',
+      email TEXT,
+      active INTEGER NOT NULL DEFAULT 1,
+      created_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS participants_by_class ON participants(host_id, class_id, active);
+    CREATE UNIQUE INDEX IF NOT EXISTS participants_unique_identifier
+      ON participants(host_id, class_id, lower(identifier)) WHERE identifier <> '';
+    CREATE TABLE IF NOT EXISTS attendance_exceptions (
+      id TEXT PRIMARY KEY,
+      host_id TEXT NOT NULL,
+      session_id TEXT NOT NULL,
+      participant_id TEXT NOT NULL,
+      participant_name TEXT NOT NULL,
+      status TEXT NOT NULL,
+      reason TEXT NOT NULL,
+      changed_at TEXT NOT NULL,
+      changed_by TEXT NOT NULL,
+      previous_status TEXT,
+      UNIQUE(session_id, participant_id)
+    );
+    CREATE INDEX IF NOT EXISTS attendance_exceptions_by_session ON attendance_exceptions(host_id, session_id);
+    CREATE TABLE IF NOT EXISTS correction_requests (
+      id TEXT PRIMARY KEY,
+      host_id TEXT NOT NULL,
+      session_id TEXT NOT NULL,
+      checkin_id TEXT,
+      participant_id TEXT NOT NULL,
+      participant_name TEXT NOT NULL,
+      reason TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'pending',
+      submitted_at TEXT NOT NULL,
+      reviewed_at TEXT,
+      reviewed_by TEXT,
+      review_note TEXT
+    );
+    CREATE INDEX IF NOT EXISTS correction_requests_by_session ON correction_requests(host_id, session_id, status, submitted_at);
+    CREATE TABLE IF NOT EXISTS attendance_audit (
+      id TEXT PRIMARY KEY,
+      host_id TEXT NOT NULL,
+      session_id TEXT NOT NULL,
+      checkin_id TEXT,
+      participant_id TEXT,
+      previous_status TEXT NOT NULL,
+      status TEXT NOT NULL,
+      reason TEXT NOT NULL,
+      changed_at TEXT NOT NULL,
+      changed_by TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS attendance_audit_by_session ON attendance_audit(host_id, session_id, changed_at);
   `);
 }

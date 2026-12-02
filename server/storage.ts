@@ -14,10 +14,31 @@ export interface IStorage {
   getSession(id: string): Promise<any>;
   updateSession(id: string, updates: any): Promise<any>;
   getSessionsByHost(hostId: string): Promise<any[]>;
+  getActiveSessionByHost(hostId: string): Promise<any | undefined>;
+  getSessionByJoinCode(code: string): Promise<any | undefined>;
+  getSessionByHost(id: string, hostId: string): Promise<any | undefined>;
   // --- Submissions ---
   insertSubmission(sub: any): Promise<any>;
+  insertUniqueCheckin(sub: any): Promise<{ duplicate: boolean; record: any }>;
   getSubmissions(sessionId: string): Promise<any[]>;
   updateSubmission(id: string, updates: any): Promise<any>;
+  getSubmission(id: string): Promise<any | undefined>;
+  getClassesByHost(hostId: string, includeArchived?: boolean): Promise<any[]>;
+  getClassById(id: string, hostId: string): Promise<any | undefined>;
+  createClass(hostId: string, data: any): Promise<any>;
+  updateClass(id: string, hostId: string, updates: any): Promise<any | undefined>;
+  archiveClass(id: string, hostId: string): Promise<boolean>;
+  getParticipants(classId: string, hostId: string, includeInactive?: boolean): Promise<any[]>;
+  createParticipant(hostId: string, data: any): Promise<any>;
+  deactivateParticipant(id: string, hostId: string): Promise<boolean>;
+  getAttendanceExceptions(sessionId: string, hostId: string): Promise<any[]>;
+  saveAttendanceException(hostId: string, data: any, audit: any): Promise<any>;
+  getCorrectionRequests(sessionId: string, hostId: string): Promise<any[]>;
+  getCorrectionRequest(id: string, hostId: string): Promise<any | undefined>;
+  createCorrectionRequest(hostId: string, data: any): Promise<any>;
+  reviewCorrectionRequest(id: string, hostId: string, data: any): Promise<any | undefined>;
+  getAttendanceAudits(sessionId: string, hostId: string): Promise<any[]>;
+  createAttendanceAudit(hostId: string, data: any): Promise<any>;
   // --- User Face Encodings (for face recognition) ---
   updateUser(id: string, updates: any): Promise<User | undefined>;
 

@@ -1,8 +1,7 @@
-import { createClient, SupabaseClient } from '@supabase/supabase-js';
-import type { Database } from '../client/src/lib/supabase';
+import { createClient } from '@supabase/supabase-js';
 
 export class SupabaseStorage {
-  private supabase: SupabaseClient<Database>;
+  private supabase: any;
 
   constructor() {
     const supabaseUrl = process.env.VITE_SUPABASE_URL;
@@ -12,7 +11,7 @@ export class SupabaseStorage {
       throw new Error('Supabase credentials are required for SupabaseStorage');
     }
 
-    this.supabase = createClient<Database>(supabaseUrl, supabaseServiceKey, {
+    this.supabase = createClient(supabaseUrl, supabaseServiceKey, {
       auth: {
         persistSession: false,
         autoRefreshToken: false,
@@ -284,7 +283,7 @@ export class SupabaseStorage {
 
     if (error) throw error;
     
-    return (data || []).map((d) => ({
+    return (data || []).map((d: any) => ({
       userId: d.user_id,
       userName: d.user_name,
       participantId: d.participant_id,

@@ -26,6 +26,84 @@ export class SQLiteStorage implements IStorage {
       createdAt: row.created_at || new Date().toISOString()
     };
   }
+  async getClassesByHost(hostId: string, includeArchived = false) {
+    const rows = db.prepare(
+      `SELECT * FROM class_series WHERE host_id = ? ${includeArchived ? "" : "AND archived = 0"} ORDER BY created_at DESC`
+    ).all(hostId) as any[];
+    return rows.map(row => this.classFromRow(row));
+  }
+  async getClassById(id: string, hostId: string) {
+    const row = db.prepare("SELECT * FROM class_series WHERE id = ? AND host_id = ?").get(id, hostId) as any;
+    return row ? this.classFromRow(row) : undefined;
+  }
+  async createClass(hostId: string, data: any) {
+    let id = typeof data.id === "string" && data.id ? data.id : randomUUID();
+    const existing = db.prepare("SELECT id, host_id FROM class_series WHERE id = ?").get(id) as any;
+    if (existing) {
+      if (existing.host_id === hostId) return this.getClassById(id, hostId);
+      id = randomUUID();
+    }
+    const createdAt = typeof data.createdAt === "string" ? data.createdAt : new Date().toISOString();
+    db.prepare(
+      "INSERT INTO class_series (id, host_id, name, description, location, created_at) VALUES (?, ?, ?, ?, ?, ?)"
+    ).run(id, hostId, String(data.name).trim(), String(data.description || ""), String(data.location || ""), createdAt);
+    return this.getClassById(id, hostId);
+  }
+  async updateClass(id: string, hostId: string, updates: any) {
+    const current = await this.getClassById(id, hostId);
+    if (!current || current.archived) return undefined;
+    db.prepare(
+      "UPDATE class_series SET name = ?, description = ?, location = ? WHERE id = ? AND host_id = ?"
+    ).run(
+      updates.name === undefined ? current.name : String(updates.name).trim(),
+      updates.description === undefined ? current.description : String(updates.description || ""),
+      updates.location === undefined ? current.location : String(updates.location || ""),
+      id,
+      hostId,
+    );
+    return this.getClassById(id, hostId);
+  }
+  async archiveClass(id: string, hostId: string) {
+    const archive = db.transaction(() => {
+      const result = db.prepare("UPDATE class_series SET archived = 1 WHERE id = ? AND host_id = ?").run(id, hostId);
+      if (!result.changes) return false;
+      db.prepare("UPDATE participants SET active = 0 WHERE class_id = ? AND host_id = ?").run(id, hostId);
+      return true;
+    });
+    return archive();
+  }
+  async getParticipants(classId: string, hostId: string, includeInactive = false) {
+    const rows = db.prepare(
+      `SELECT * FROM participants WHERE class_id = ? AND host_id = ? ${includeInactive ? "" : "AND active = 1"} ORDER BY name COLLATE NOCASE`
+    ).all(classId, hostId) as any[];
+    return rows.map(row => ({
+      id: row.id,
+      classId: row.class_id,
+      name: row.name,
+      identifier: row.identifier || "",
+      email: row.email || undefined,
+      active: Boolean(row.active),
+      createdAt: row.created_at,
+    }));
+  }
+  async createParticipant(hostId: string, data: any) {
+    let id = typeof data.id === "string" && data.id ? data.id : randomUUID();
+    const existing = db.prepare("SELECT id, host_id FROM participants WHERE id = ?").get(id) as any;
+    if (existing) {
+      if (existing.host_id === hostId) {
+        return (await this.getParticipants(data.classId, hostId, true)).find((person: any) => person.id === id);
+      }
+      id = randomUUID();
+    }
+    db.prepare(
+      "INSERT INTO participants (id, host_id, class_id, name, identifier, email, active, created_at) VALUES (?, ?, ?, ?, ?, ?, 1, ?)"
+    ).run(id, hostId, data.classId, String(data.name).trim(), String(data.identifier || "").trim(), data.email || null, new Date().toISOString());
+    return (await this.getParticipants(data.classId, hostId, true)).find((person: any) => person.id === id);
+  }
+  async deactivateParticipant(id: string, hostId: string) {
+    const result = db.prepare("UPDATE participants SET active = 0 WHERE id = ? AND host_id = ?").run(id, hostId);
+    return result.changes > 0;
+  }
   async createUser(user: any) {
     const id = user.id || randomUUID();
     const createdAt = new Date().toISOString();
@@ -35,13 +113,16 @@ export class SQLiteStorage implements IStorage {
   }
   async insertSession(session: any) {
     const id = session.id || randomUUID();
+    const hostId = session.hostId || session.userId;
     db.prepare('INSERT INTO sessions (id, user_id, timestamp, data) VALUES (?, ?, ?, ?)')
-      .run(id, session.userId, session.timestamp || new Date().toISOString(), JSON.stringify(session));
-    return { ...session, id };
+      .run(id, hostId, session.timestamp || new Date().toISOString(), JSON.stringify({ ...session, hostId }));
+    return { ...session, id, hostId };
   }
   async getSession(id: string) {
-    const row = db.prepare('SELECT * FROM sessions WHERE id = ?').get(id) as { data: string } | undefined;
-    return row ? JSON.parse(row.data) : undefined;
+    const row = db.prepare('SELECT * FROM sessions WHERE id = ?').get(id) as { data: string; user_id: string } | undefined;
+    if (!row) return undefined;
+    const session = JSON.parse(row.data);
+    return { ...session, hostId: session.hostId || session.userId || row.user_id };
   }
   async updateSession(id: string, updates: any) {
     const session = await this.getSession(id);
@@ -51,8 +132,44 @@ export class SQLiteStorage implements IStorage {
     return updated;
   }
   async getSessionsByHost(hostId: string) {
-    const rows = db.prepare('SELECT * FROM sessions WHERE user_id = ?').all(hostId);
-    return rows.map((r: any) => JSON.parse(r.data));
+    const rows = db.prepare('SELECT * FROM sessions').all() as any[];
+    return rows.flatMap((row) => {
+      try {
+        const session = JSON.parse(row.data);
+        const ownerId = session.hostId || session.userId || row.user_id;
+        return ownerId === hostId ? [{ ...session, hostId: ownerId }] : [];
+      } catch {
+        return [];
+      }
+    });
+  }
+  async getActiveSessionByHost(hostId: string) {
+    const timeValue = (value: any) => typeof value === "number"
+      ? value
+      : /^\d{10,}$/.test(String(value || "")) ? Number(value) : Date.parse(String(value || ""));
+    return (await this.getSessionsByHost(hostId))
+      .filter((session: any) => session.status === "active" || session.status === "paused")
+      .sort((left: any, right: any) => timeValue(right.createdAt || right.startTime) - timeValue(left.createdAt || left.startTime))[0];
+  }
+  async getSessionByJoinCode(code: string) {
+    const normalized = String(code).trim().toLocaleLowerCase();
+    const rows = db.prepare("SELECT * FROM sessions").all() as any[];
+    for (const row of rows) {
+      try {
+        const session = JSON.parse(row.data);
+        const open = session.status === "active" || session.status === "paused";
+        if (open && (String(session.joinCode || "").toLocaleLowerCase() === normalized || session.id === code)) {
+          return { ...session, hostId: session.hostId || session.userId || row.user_id };
+        }
+      } catch {
+        continue;
+      }
+    }
+    return undefined;
+  }
+  async getSessionByHost(id: string, hostId: string) {
+    const session = await this.getSession(id);
+    return session && (session.hostId === hostId || session.userId === hostId) ? session : undefined;
   }
   async insertSubmission(sub: any) {
     const id = sub.id || randomUUID();
@@ -60,9 +177,163 @@ export class SQLiteStorage implements IStorage {
       .run(id, sub.userId, sub.sessionId, sub.timestamp || new Date().toISOString(), JSON.stringify(sub));
     return { ...sub, id };
   }
+  async insertUniqueCheckin(sub: any) {
+    const insert = db.transaction(() => {
+      const existingRows = db.prepare("SELECT data FROM submissions WHERE session_id = ?").all(sub.sessionId) as Array<{ data: string }>;
+      const duplicate = existingRows.map(row => JSON.parse(row.data)).find(row => row.participantId === sub.participantId);
+      if (duplicate) return { duplicate: true, record: duplicate };
+      const id = sub.id || randomUUID();
+      const record = { ...sub, id };
+      db.prepare("INSERT INTO submissions (id, user_id, session_id, timestamp, data) VALUES (?, ?, ?, ?, ?)")
+        .run(id, sub.userId, sub.sessionId, sub.timestamp || new Date().toISOString(), JSON.stringify(record));
+      return { duplicate: false, record };
+    });
+    return insert();
+  }
   async getSubmissions(sessionId: string) {
     const rows = db.prepare('SELECT * FROM submissions WHERE session_id = ?').all(sessionId);
     return rows.map((r: any) => JSON.parse(r.data));
+  }
+  async getSubmission(id: string) {
+    const row = db.prepare("SELECT data FROM submissions WHERE id = ?").get(id) as { data: string } | undefined;
+    return row ? JSON.parse(row.data) : undefined;
+  }
+  async getAttendanceExceptions(sessionId: string, hostId: string) {
+    const rows = db.prepare(
+      "SELECT * FROM attendance_exceptions WHERE session_id = ? AND host_id = ? ORDER BY changed_at DESC"
+    ).all(sessionId, hostId) as any[];
+    return rows.map(row => ({
+      id: row.id,
+      sessionId: row.session_id,
+      participantId: row.participant_id,
+      participantName: row.participant_name,
+      status: row.status,
+      reason: row.reason,
+      changedAt: row.changed_at,
+      changedBy: row.changed_by,
+      previousStatus: row.previous_status || undefined,
+    }));
+  }
+  async saveAttendanceException(hostId: string, data: any, audit: any) {
+    const save = db.transaction(() => {
+      db.prepare(`
+        INSERT INTO attendance_exceptions
+          (id, host_id, session_id, participant_id, participant_name, status, reason, changed_at, changed_by, previous_status)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(session_id, participant_id) DO UPDATE SET
+          host_id = excluded.host_id,
+          participant_name = excluded.participant_name,
+          status = excluded.status,
+          reason = excluded.reason,
+          changed_at = excluded.changed_at,
+          changed_by = excluded.changed_by,
+          previous_status = excluded.previous_status
+      `).run(
+        data.id || randomUUID(), hostId, data.sessionId, data.participantId, data.participantName,
+        data.status, data.reason, data.changedAt, data.changedBy, data.previousStatus || null,
+      );
+      db.prepare(`
+        INSERT INTO attendance_audit
+          (id, host_id, session_id, checkin_id, participant_id, previous_status, status, reason, changed_at, changed_by)
+        VALUES (?, ?, ?, NULL, ?, ?, ?, ?, ?, ?)
+      `).run(
+        audit.id || randomUUID(), hostId, data.sessionId, data.participantId,
+        audit.previousStatus || "not_checked_in", data.status, data.reason, data.changedAt, data.changedBy,
+      );
+    });
+    save();
+    return (await this.getAttendanceExceptions(data.sessionId, hostId))
+      .find((exception: any) => exception.participantId === data.participantId);
+  }
+  async getCorrectionRequests(sessionId: string, hostId: string) {
+    const rows = db.prepare(
+      "SELECT * FROM correction_requests WHERE session_id = ? AND host_id = ? ORDER BY submitted_at DESC"
+    ).all(sessionId, hostId) as any[];
+    return rows.map(row => ({
+      id: row.id,
+      sessionId: row.session_id,
+      checkinId: row.checkin_id || undefined,
+      participantId: row.participant_id,
+      participantName: row.participant_name,
+      reason: row.reason,
+      status: row.status,
+      submittedAt: row.submitted_at,
+      reviewedAt: row.reviewed_at || undefined,
+      reviewNote: row.review_note || undefined,
+    }));
+  }
+  async getCorrectionRequest(id: string, hostId: string) {
+    const row = db.prepare("SELECT * FROM correction_requests WHERE id = ? AND host_id = ?").get(id, hostId) as any;
+    if (!row) return undefined;
+    return {
+      id: row.id,
+      sessionId: row.session_id,
+      checkinId: row.checkin_id || undefined,
+      participantId: row.participant_id,
+      participantName: row.participant_name,
+      reason: row.reason,
+      status: row.status,
+      submittedAt: row.submitted_at,
+      reviewedAt: row.reviewed_at || undefined,
+      reviewNote: row.review_note || undefined,
+    };
+  }
+  async createCorrectionRequest(hostId: string, data: any) {
+    const id = data.id || randomUUID();
+    db.prepare(`
+      INSERT INTO correction_requests
+        (id, host_id, session_id, checkin_id, participant_id, participant_name, reason, status, submitted_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?)
+    `).run(id, hostId, data.sessionId, data.checkinId || null, data.participantId, data.participantName, data.reason, data.submittedAt);
+    return (await this.getCorrectionRequests(data.sessionId, hostId)).find((request: any) => request.id === id);
+  }
+  async reviewCorrectionRequest(id: string, hostId: string, data: any) {
+    const result = db.prepare(`
+      UPDATE correction_requests SET status = ?, reviewed_at = ?, reviewed_by = ?, review_note = ?
+      WHERE id = ? AND host_id = ? AND status = 'pending'
+    `).run(data.status, data.reviewedAt, data.reviewedBy, data.reviewNote || null, id, hostId);
+    if (!result.changes) return undefined;
+    const row = db.prepare("SELECT * FROM correction_requests WHERE id = ? AND host_id = ?").get(id, hostId) as any;
+    return {
+      id: row.id,
+      sessionId: row.session_id,
+      checkinId: row.checkin_id || undefined,
+      participantId: row.participant_id,
+      participantName: row.participant_name,
+      reason: row.reason,
+      status: row.status,
+      submittedAt: row.submitted_at,
+      reviewedAt: row.reviewed_at || undefined,
+      reviewNote: row.review_note || undefined,
+    };
+  }
+  async getAttendanceAudits(sessionId: string, hostId: string) {
+    const rows = db.prepare(
+      "SELECT * FROM attendance_audit WHERE session_id = ? AND host_id = ? ORDER BY changed_at DESC"
+    ).all(sessionId, hostId) as any[];
+    return rows.map(row => ({
+      id: row.id,
+      sessionId: row.session_id,
+      checkinId: row.checkin_id || "",
+      participantId: row.participant_id || undefined,
+      previousStatus: row.previous_status,
+      status: row.status,
+      reason: row.reason,
+      changedAt: row.changed_at,
+      changedBy: row.changed_by,
+    }));
+  }
+  async createAttendanceAudit(hostId: string, data: any) {
+    const id = data.id || randomUUID();
+    db.prepare(`
+      INSERT INTO attendance_audit
+        (id, host_id, session_id, checkin_id, participant_id, previous_status, status, reason, changed_at, changed_by)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      id, hostId, data.sessionId, data.checkinId || null, data.participantId || null,
+      data.previousStatus, data.status, data.reason, data.changedAt, data.changedBy,
+    );
+    return { ...data, id };
   }
   async updateSubmission(id: string, updates: any) {
     const row = db.prepare('SELECT * FROM submissions WHERE id = ?').get(id) as { data: string } | undefined;
@@ -72,8 +343,12 @@ export class SQLiteStorage implements IStorage {
     return updated;
   }
   async updateUser(id: string, updates: any) {
-    // Implement as needed
-    return undefined;
+    const user = await this.getUser(id);
+    if (!user) return undefined;
+    if (updates.password !== undefined) {
+      db.prepare("UPDATE users SET password = ? WHERE id = ?").run(updates.password, id);
+    }
+    return { ...user, ...updates };
   }
   async upsertFaceProfile(profile: any) {
     const id = profile.id || profile.userId || randomUUID();
@@ -158,28 +433,18 @@ export class SQLiteStorage implements IStorage {
     db.prepare('DELETE FROM cooldowns WHERE user_id = ?').run(userId);
   }
   async getActiveSession() {
-    console.log("🔍 Searching for active session in database...");
-    
-    // Get all sessions and filter in memory for more reliable results
-    const allRows = db.prepare('SELECT * FROM sessions ORDER BY timestamp DESC').all() as { id: string; data: string }[];
-    console.log(`Found ${allRows.length} total sessions in database`);
+    const allRows = db.prepare('SELECT * FROM sessions ORDER BY timestamp DESC').all() as Array<{ id: string; user_id: string; data: string }>;
     
     for (const row of allRows) {
       try {
         const session = JSON.parse(row.data);
-        console.log(`Session ${session.id}: status=${session.status}`);
-        
-        // Return active, paused, or completed sessions (completed sessions are the most recently stopped)
-        if (session.status === 'active' || session.status === 'paused' || session.status === 'completed') {
-          console.log(`✅ Found ${session.status} session:`, session.id);
-          return session;
+        if (session.status === 'active' || session.status === 'paused') {
+          return { ...session, hostId: session.hostId || session.userId || row.user_id };
         }
-      } catch (err) {
-        console.error(`Failed to parse session ${row.id}:`, err);
+      } catch {
+        continue;
       }
     }
-    
-    console.log("❌ No active, paused, or completed session found");
     return undefined;
   }
   async setActiveSession(session: any) {
@@ -191,6 +456,18 @@ export class SQLiteStorage implements IStorage {
         await this.insertSession({ ...session, userId: session.hostId, timestamp: new Date().toISOString() });
       }
     }
+  }
+
+  private classFromRow(row: any) {
+    return {
+      id: row.id,
+      hostId: row.host_id,
+      name: row.name,
+      description: row.description || "",
+      location: row.location || "",
+      createdAt: row.created_at,
+      archived: Boolean(row.archived),
+    };
   }
   async clearActiveSession(sessionId: string) {
     const session = await this.getSession(sessionId);

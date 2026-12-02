@@ -19,7 +19,7 @@ interface AttendSyncDB extends DBSchema {
       timestamp: string;
       synced: boolean;
     };
-    indexes: { 'by-status': string; 'by-synced': boolean };
+    indexes: { 'by-status': string };
   };
   submissions: {
     key: string;
@@ -33,7 +33,7 @@ interface AttendSyncDB extends DBSchema {
       photo?: string;
       synced: boolean;
     };
-    indexes: { 'by-session': string; 'by-synced': boolean };
+    indexes: { 'by-session': string };
   };
   faceProfiles: {
     key: string;
@@ -48,12 +48,12 @@ interface AttendSyncDB extends DBSchema {
       enrollmentDate: string;
       synced: boolean;
     };
-    indexes: { 'by-synced': boolean };
+    indexes: {};
   };
   syncQueue: {
     key: number;
     value: {
-      id: number;
+      id?: number;
       type: 'session' | 'submission' | 'chat' | 'face';
       operation: 'create' | 'update' | 'delete';
       data: any;
@@ -80,20 +80,17 @@ export async function getDB(): Promise<IDBPDatabase<AttendSyncDB>> {
       if (!db.objectStoreNames.contains('sessions')) {
         const sessionsStore = db.createObjectStore('sessions', { keyPath: 'id' });
         sessionsStore.createIndex('by-status', 'status');
-        sessionsStore.createIndex('by-synced', 'synced');
       }
 
       // Create submissions store
       if (!db.objectStoreNames.contains('submissions')) {
         const submissionsStore = db.createObjectStore('submissions', { keyPath: 'id' });
         submissionsStore.createIndex('by-session', 'sessionId');
-        submissionsStore.createIndex('by-synced', 'synced');
       }
 
       // Create face profiles store
       if (!db.objectStoreNames.contains('faceProfiles')) {
         const facesStore = db.createObjectStore('faceProfiles', { keyPath: 'userId' });
-        facesStore.createIndex('by-synced', 'synced');
       }
 
       // Create sync queue store
@@ -225,20 +222,17 @@ export async function clearSyncQueue() {
 // Get unsynced items
 export async function getUnsyncedSessions() {
   const db = await getDB();
-  const index = db.transaction('sessions').store.index('by-synced');
-  return await index.getAll(false);
+  return (await db.getAll('sessions')).filter(session => !session.synced);
 }
 
 export async function getUnsyncedSubmissions() {
   const db = await getDB();
-  const index = db.transaction('submissions').store.index('by-synced');
-  return await index.getAll(false);
+  return (await db.getAll('submissions')).filter(submission => !submission.synced);
 }
 
 export async function getUnsyncedFaceProfiles() {
   const db = await getDB();
-  const index = db.transaction('faceProfiles').store.index('by-synced');
-  return await index.getAll(false);
+  return (await db.getAll('faceProfiles')).filter(profile => !profile.synced);
 }
 
 // Mark as synced

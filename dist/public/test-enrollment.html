@@ -1,0 +1,135 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <title>Face Enrollment Test</title>
+    <style>
+        body { font-family: Arial, sans-serif; margin: 20px; }
+        button { padding: 10px 20px; margin: 10px; background: #007bff; color: white; border: none; cursor: pointer; }
+        button:hover { background: #0056b3; }
+        .log { background: #f8f9fa; padding: 10px; margin: 10px 0; border-left: 4px solid #007bff; }
+        .error { border-left-color: #dc3545; background: #f8d7da; }
+        .success { border-left-color: #28a745; background: #d4edda; }
+    </style>
+</head>
+<body>
+    <h1>Face Enrollment Debug Test</h1>
+    
+    <button onclick="testEnrollment()">Test Face Enrollment</button>
+    <button onclick="testVerification()">Test Face Verification</button>
+    <button onclick="clearLogs()">Clear Logs</button>
+    
+    <div id="logs"></div>
+
+    <script>
+        function log(message, type = 'log') {
+            const logs = document.getElementById('logs');
+            const div = document.createElement('div');
+            div.className = `log ${type}`;
+            div.innerHTML = `<strong>${new Date().toLocaleTimeString()}:</strong> ${message}`;
+            logs.appendChild(div);
+            console.log(message);
+        }
+
+        async function testEnrollment() {
+            log('🧪 Testing face enrollment...');
+            
+            try {
+                // Simulate face descriptors (normally 128 numbers each)
+                const faceDescriptors = [
+                    Array(128).fill(0).map((_, i) => Math.random() * 0.1),
+                    Array(128).fill(0).map((_, i) => Math.random() * 0.1),
+                    Array(128).fill(0).map((_, i) => Math.random() * 0.1)
+                ];
+
+                const enrollmentData = {
+                    userId: 'test-user-' + Date.now(),
+                    userName: 'Debug Test User',
+                    enrollmentCount: faceDescriptors.length,
+                    faceDescriptors: faceDescriptors,
+                    participantId: 'TEST-' + Date.now().toString(36).toUpperCase(),
+                    formData: { name: 'Debug Test User' },
+                    photo: null
+                };
+
+                log(`Sending enrollment request with ${faceDescriptors.length} descriptors...`);
+
+                const response = await fetch('/api/face/enroll', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(enrollmentData)
+                });
+
+                log(`Enrollment response status: ${response.status}`);
+
+                if (!response.ok) {
+                    const errorText = await response.text();
+                    log(`❌ Enrollment failed: ${errorText}`, 'error');
+                    return;
+                }
+
+                const result = await response.json();
+                log(`✅ Enrollment successful: ${JSON.stringify(result)}`, 'success');
+                
+                // Store the userId for verification test
+                window.lastUserId = enrollmentData.userId;
+                log(`📝 Stored userId for verification: ${enrollmentData.userId}`);
+                
+            } catch (error) {
+                log(`❌ Enrollment error: ${error.message}`, 'error');
+            }
+        }
+
+        async function testVerification() {
+            if (!window.lastUserId) {
+                log('❌ Please run enrollment first to create a test user', 'error');
+                return;
+            }
+
+            log('🧪 Testing face verification...');
+            
+            try {
+                // Use a descriptor similar to what we enrolled
+                const descriptor = Array(128).fill(0).map((_, i) => Math.random() * 0.1);
+
+                const verificationData = {
+                    descriptor: descriptor,
+                    expectedUserId: window.lastUserId
+                };
+
+                log(`Sending verification request for user: ${window.lastUserId}`);
+
+                const response = await fetch('/api/face/verify', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(verificationData)
+                });
+
+                log(`Verification response status: ${response.status}`);
+
+                if (!response.ok) {
+                    const errorText = await response.text();
+                    log(`❌ Verification failed: ${errorText}`, 'error');
+                    return;
+                }
+
+                const result = await response.json();
+                log(`🎯 Verification result: ${JSON.stringify(result)}`, result.verified ? 'success' : 'error');
+                
+            } catch (error) {
+                log(`❌ Verification error: ${error.message}`, 'error');
+            }
+        }
+
+        function clearLogs() {
+            document.getElementById('logs').innerHTML = '';
+        }
+
+        // Auto-test on page load
+        window.onload = () => {
+            log('🚀 Face enrollment test page loaded');
+            log('📍 Current URL: ' + window.location.href);
+            log('🌐 Testing API connectivity...');
+        };
+    </script>
+</body>
+</html>

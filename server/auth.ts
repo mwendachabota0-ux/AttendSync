@@ -1,14 +1,16 @@
 import jwt from 'jsonwebtoken';
 import { Request, Response, NextFunction } from 'express';
 
-const JWT_SECRET = process.env.JWT_SECRET || 'dev_secret_key';
+const JWT_SECRET = process.env.JWT_SECRET || process.env.SESSION_SECRET;
 const JWT_EXPIRES_IN = '2h';
 
 export function issueToken(payload: object) {
+  if (!JWT_SECRET) throw new Error('Set SESSION_SECRET or JWT_SECRET before issuing login tokens.');
   return jwt.sign(payload, JWT_SECRET, { expiresIn: JWT_EXPIRES_IN });
 }
 
 export function verifyToken(token: string) {
+  if (!JWT_SECRET) throw new Error('Set SESSION_SECRET or JWT_SECRET before verifying login tokens.');
   return jwt.verify(token, JWT_SECRET);
 }
 

@@ -50,7 +50,9 @@ export class SyncManager {
 
   public onOnlineStatusChange(callback: (online: boolean) => void) {
     this.listeners.add(callback);
-    return () => this.listeners.delete(callback);
+    return () => {
+      this.listeners.delete(callback);
+    };
   }
 
   private notifyListeners(online: boolean) {

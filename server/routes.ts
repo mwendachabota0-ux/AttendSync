@@ -2,10 +2,11 @@ import type { Express, Request, Response } from "express";
 import { createServer, type Server } from "http";
 import { storage } from "./storage";
 import { requireAuth, issueToken } from "./auth";
-import { randomUUID } from "crypto";
+import { randomBytes, randomUUID, scryptSync, timingSafeEqual } from "crypto";
 import { wss } from "./index";
 import { readFileSync } from "fs";
 import { join } from "path";
+import { z } from "zod";
 
 // Helper: Get Local IP Address
 const getLocalIpAddress = () => {
@@ -37,6 +38,105 @@ const activeSession: { data: any | null; lastUpdate: number } = {
 
 // Cooldown duration constant
 const COOLDOWN_DURATION_MS = 60000; // 60 seconds
+
+const classInputSchema = z.object({
+  id: z.string().min(1).optional(),
+  name: z.string().trim().min(1).max(120),
+  description: z.string().max(1000).optional().default(""),
+  location: z.string().max(160).optional().default(""),
+  createdAt: z.string().datetime().optional(),
+});
+const participantInputSchema = z.object({
+  id: z.string().min(1).optional(),
+  name: z.string().trim().min(1).max(120),
+  identifier: z.string().trim().max(120).optional().default(""),
+  email: z.union([z.string().email(), z.literal("")]).optional(),
+});
+const sessionInputSchema = z.object({
+  classId: z.string().trim().min(1),
+  title: z.string().trim().min(1).max(120),
+  startTime: z.union([z.number(), z.string().min(1)]),
+  lateThreshold: z.coerce.number().min(0).max(720),
+});
+const checkinInputSchema = z.object({
+  sessionId: z.string().min(1),
+  clientName: z.string().trim().min(1).max(120),
+  participantId: z.string().optional(),
+  data: z.record(z.unknown()).optional(),
+});
+const exceptionInputSchema = z.object({
+  participantId: z.string().min(1),
+  status: z.enum(["absent", "excused"]),
+  reason: z.string().trim().min(1).max(500),
+});
+const correctionRequestInputSchema = z.object({
+  sessionId: z.string().min(1),
+  checkinId: z.string().min(1),
+  reason: z.string().trim().min(1).max(1000),
+});
+
+function parseTimestamp(value: number | string) {
+  if (typeof value === "number") return Number.isFinite(value) ? value : Number.NaN;
+  if (/^\d{10,}$/.test(value)) return Number(value);
+  return Date.parse(value);
+}
+
+function computedCheckinStatus(checkin: any, session: any): "present" | "late" {
+  if (checkin.manualOverride) return checkin.status === "late" ? "late" : "present";
+  const checkedInAt = parseTimestamp(checkin.timestamp);
+  const startsAt = parseTimestamp(session.startTime);
+  const graceMinutes = Number(session.lateThreshold);
+  return Number.isFinite(checkedInAt) && Number.isFinite(startsAt) &&
+    checkedInAt > startsAt + Math.max(0, graceMinutes || 0) * 60_000 ? "late" : "present";
+}
+
+function requestUser(req: Request): { id: string; username: string } | undefined {
+  const user = (req as any).user;
+  return user?.id ? { id: String(user.id), username: String(user.username || "Organizer") } : undefined;
+}
+
+function publicSession(session: any) {
+  if (!session) return null;
+  return {
+    id: session.id,
+    classId: session.classId,
+    className: session.className,
+    title: session.title,
+    startTime: session.startTime,
+    lateThreshold: session.lateThreshold,
+    status: session.status,
+    announcement: session.announcement || "",
+    createdAt: session.createdAt,
+  };
+}
+
+function makeJoinCode() {
+  return randomBytes(4).toString("hex").toUpperCase();
+}
+
+function normalizeName(value: unknown) {
+  return String(value || "").trim().replace(/\s+/g, " ").toLocaleLowerCase();
+}
+
+function hashPassword(password: string) {
+  const salt = randomBytes(16).toString("hex");
+  const digest = scryptSync(password, salt, 64).toString("hex");
+  return `scrypt$${salt}$${digest}`;
+}
+
+function safeStringEqual(left: string, right: string) {
+  const leftBuffer = Buffer.from(left);
+  const rightBuffer = Buffer.from(right);
+  return leftBuffer.length === rightBuffer.length && timingSafeEqual(leftBuffer, rightBuffer);
+}
+
+function verifyPassword(stored: string, provided: string) {
+  const [scheme, salt, digest] = stored.split("$");
+  if (scheme !== "scrypt" || !salt || !digest) return safeStringEqual(stored, provided);
+  const expected = Buffer.from(digest, "hex");
+  const actual = scryptSync(provided, salt, expected.length);
+  return expected.length === actual.length && timingSafeEqual(expected, actual);
+}
 
 // Broadcast to all connected WebSocket clients
 export function broadcastToClients(event: string, data: any) {
@@ -73,121 +173,172 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
       protocol
     });
   });
-  // --- Sync Session from Client ---
-  app.post("/api/session/sync", async (req: Request, res: Response) => {
+
+  app.get("/api/classes", requireAuth, async (req, res) => {
     try {
-      const { session } = req.body;
-      const previousStatus = activeSession.data?.status;
-      
-      if (session) {
-        activeSession.data = session;
-        activeSession.lastUpdate = Date.now();
-        
-        // Persist to database
-        await storage.setActiveSession(session);
-        
-        // Broadcast session update to all connected clients
-        broadcastToClients("session-update", {
-          session: session,
-          previousStatus: previousStatus,
-          changedStatus: previousStatus !== session?.status
-        });
-      } else {
-        // Session cleared (stopped)
-        if (activeSession.data?.id) {
-          await storage.deleteSession(activeSession.data.id);
-        }
-        activeSession.data = null;
-        broadcastToClients("session-cleared", { previousStatus });
-      }
-      res.json({ success: true });
-    } catch (err) {
-      console.error("Error syncing session:", err);
-      res.status(500).json({ error: "Failed to sync session" });
+      const user = requestUser(req);
+      if (!user) return res.status(401).json({ error: "Sign in to view your classes." });
+      res.json(await storage.getClassesByHost(user.id, req.query.includeArchived === "true"));
+    } catch {
+      res.status(500).json({ error: "Classes could not be loaded." });
     }
   });
 
-  // --- Get Host Session (for page refresh recovery) ---
+  app.post("/api/classes", requireAuth, async (req, res) => {
+    const parsed = classInputSchema.safeParse(req.body);
+    if (!parsed.success) return res.status(400).json({ error: "Enter a class or event name." });
+    try {
+      const user = requestUser(req);
+      if (!user) return res.status(401).json({ error: "Sign in to create a class." });
+      const created = await storage.createClass(user.id, parsed.data);
+      res.status(201).json(created);
+    } catch {
+      res.status(500).json({ error: "The class could not be saved." });
+    }
+  });
+
+  app.patch("/api/classes/:id", requireAuth, async (req, res) => {
+    const parsed = classInputSchema.partial().omit({ id: true, createdAt: true }).safeParse(req.body);
+    if (!parsed.success) return res.status(400).json({ error: "The class details are not valid." });
+    try {
+      const user = requestUser(req);
+      if (!user) return res.status(401).json({ error: "Sign in to update a class." });
+      const updated = await storage.updateClass(req.params.id, user.id, parsed.data);
+      if (!updated) return res.status(404).json({ error: "Class not found." });
+      res.json(updated);
+    } catch {
+      res.status(500).json({ error: "The class could not be updated." });
+    }
+  });
+
+  app.delete("/api/classes/:id", requireAuth, async (req, res) => {
+    try {
+      const user = requestUser(req);
+      if (!user) return res.status(401).json({ error: "Sign in to remove a class." });
+      const archived = await storage.archiveClass(req.params.id, user.id);
+      if (!archived) return res.status(404).json({ error: "Class not found." });
+      res.json({ success: true });
+    } catch {
+      res.status(500).json({ error: "The class could not be removed." });
+    }
+  });
+
+  app.get("/api/classes/:classId/participants", requireAuth, async (req, res) => {
+    try {
+      const user = requestUser(req);
+      if (!user) return res.status(401).json({ error: "Sign in to view this roster." });
+      const classRecord = await storage.getClassById(req.params.classId, user.id);
+      if (!classRecord) return res.status(404).json({ error: "Class not found." });
+      res.json(await storage.getParticipants(req.params.classId, user.id, req.query.includeInactive === "true"));
+    } catch {
+      res.status(500).json({ error: "The roster could not be loaded." });
+    }
+  });
+
+  app.post("/api/classes/:classId/participants", requireAuth, async (req, res) => {
+    const parsed = participantInputSchema.safeParse(req.body);
+    if (!parsed.success) return res.status(400).json({ error: "Enter the participant's name and valid details." });
+    try {
+      const user = requestUser(req);
+      if (!user) return res.status(401).json({ error: "Sign in to update this roster." });
+      const classRecord = await storage.getClassById(req.params.classId, user.id);
+      if (!classRecord || classRecord.archived) return res.status(404).json({ error: "Class not found." });
+      const current = await storage.getParticipants(req.params.classId, user.id);
+      const identifier = parsed.data.identifier?.trim().toLocaleLowerCase();
+      if (identifier && current.some(person => person.identifier?.trim().toLocaleLowerCase() === identifier)) {
+        return res.status(409).json({ error: "That identifier is already on this class roster." });
+      }
+      const created = await storage.createParticipant(user.id, { ...parsed.data, classId: req.params.classId });
+      res.status(201).json(created);
+    } catch (error: any) {
+      if (error?.code === "SQLITE_CONSTRAINT_UNIQUE") {
+        return res.status(409).json({ error: "That identifier is already on this class roster." });
+      }
+      res.status(500).json({ error: "The participant could not be added." });
+    }
+  });
+
+  app.delete("/api/participants/:id", requireAuth, async (req, res) => {
+    try {
+      const user = requestUser(req);
+      if (!user) return res.status(401).json({ error: "Sign in to update this roster." });
+      const removed = await storage.deactivateParticipant(req.params.id, user.id);
+      if (!removed) return res.status(404).json({ error: "Participant not found." });
+      res.json({ success: true });
+    } catch {
+      res.status(500).json({ error: "The participant could not be removed." });
+    }
+  });
+  app.post("/api/session/sync", (req: Request, res: Response) => {
+    res.status(410).json({ error: "Session sync is no longer supported. Use the managed session endpoints." });
+  });
+
   app.post("/api/host/session", requireAuth, async (req: Request, res: Response) => {
     try {
-      console.log("📥 Host session request received");
-      
-      // First check memory, then database
-      let session = activeSession.data;
-      console.log("Memory session:", session ? `${session.id} (${session.status})` : "none");
-      
-      if (!session || (session.status !== 'active' && session.status !== 'paused')) {
-        console.log("Checking database for active session...");
-        session = await storage.getActiveSession();
-        if (session) {
-          console.log("✅ Found session in database:", session.id, "Status:", session.status);
-          activeSession.data = session;
-          activeSession.lastUpdate = Date.now();
-        } else {
-          console.log("❌ No active session found in database");
-        }
-      }
-      
-      // Get submissions if session exists
-      let submissions: any[] = [];
-      if (session?.id) {
-        console.log("Loading submissions for session:", session.id);
-        submissions = await storage.getSubmissions(session.id);
-        console.log(`Found ${submissions.length} submissions`);
-      }
-      
-      res.json({ session, submissions });
-    } catch (err) {
-      console.error("Error fetching host session:", err);
-      res.status(500).json({ error: "Failed to fetch host session" });
+      const user = requestUser(req);
+      if (!user) return res.status(401).json({ error: "Sign in to restore your session." });
+      const session = await storage.getActiveSessionByHost(user.id);
+      const submissions = session ? await storage.getSubmissions(session.id) : [];
+      res.json({ session: session || null, submissions });
+    } catch {
+      res.status(500).json({ error: "Your active session could not be restored." });
     }
   });
 
   // --- Get Current Active Session ---
   app.get("/api/session/active", async (req: Request, res: Response) => {
     try {
-      // Check memory first
-      if (activeSession.data && (activeSession.data.status === "active" || activeSession.data.status === "paused")) {
-        return res.json({ session: activeSession.data });
-      }
-      
-      // Check database if not in memory
       const session = await storage.getActiveSession();
-      if (session) {
-        activeSession.data = session;
-        activeSession.lastUpdate = Date.now();
-        return res.json({ session });
-      }
-      
-      res.json({ session: null });
+      res.json({ session: publicSession(session) });
     } catch (err) {
       console.error("Error fetching active session:", err);
-      res.json({ session: null });
+      res.status(500).json({ error: "The active session could not be loaded." });
+    }
+  });
+
+  app.get("/api/host/session/active", requireAuth, async (req, res) => {
+    try {
+      const user = requestUser(req);
+      if (!user) return res.status(401).json({ error: "Sign in to restore your session." });
+      const session = await storage.getActiveSessionByHost(user.id);
+      const checkins = session ? await storage.getSubmissions(session.id) : [];
+      res.json({ session: session || null, checkins });
+    } catch {
+      res.status(500).json({ error: "Your active session could not be restored." });
+    }
+  });
+
+  app.get("/api/sessions/public/:id", async (req, res) => {
+    try {
+      const session = await storage.getSessionByJoinCode(req.params.id);
+      if (!session) return res.status(404).json({ error: "This session link is not active." });
+      res.json({ session: publicSession(session) });
+    } catch {
+      res.status(500).json({ error: "The session could not be loaded." });
+    }
+  });
+
+  app.post("/api/sessions/join", async (req, res) => {
+    const code = typeof req.body?.code === "string" ? req.body.code.trim() : "";
+    if (!code || code.length > 80) return res.status(400).json({ error: "Enter the session code from the host." });
+    try {
+      const session = await storage.getSessionByJoinCode(code);
+      if (!session) return res.status(404).json({ error: "No open session matches that code. Check it with the host." });
+      res.json({ session: publicSession(session) });
+    } catch {
+      res.status(500).json({ error: "The session code could not be checked." });
     }
   });
 
   // --- Get All Available Sessions (Network Scanning) ---
   app.get("/api/sessions/available", (req: Request, res: Response) => {
     try {
-      const sessions = [];
-      
-      // Only return sessions that are active or paused (not completed/stopped)
-      if (activeSession.data && (activeSession.data.status === "active" || activeSession.data.status === "paused")) {
-        sessions.push({
-          id: activeSession.data.id,
-          hostName: activeSession.data.hostName,
-          status: activeSession.data.status,
-          startTime: activeSession.data.startTime,
-          createdAt: activeSession.data.createdAt,
-          useBiometrics: activeSession.data.useBiometrics,
-          requireProfilePicture: activeSession.data.requireProfilePicture
-        });
-      }
-      
-      res.json({ sessions });
+      void storage.getActiveSession()
+        .then(session => res.json({ sessions: session ? [publicSession(session)] : [] }))
+        .catch(() => res.status(500).json({ error: "Open sessions could not be loaded." }));
     } catch (err) {
       console.error("Error fetching available sessions:", err);
-      res.json({ sessions: [] });
+      res.status(500).json({ error: "Open sessions could not be loaded." });
     }
   });
 
@@ -385,139 +536,373 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
   // --- Sessions ---
   app.post("/api/sessions", requireAuth, async (req: Request, res: Response) => {
     try {
-      const session = req.body;
+      const user = requestUser(req);
+      if (!user) return res.status(401).json({ error: "Sign in to start a session." });
+      const parsed = sessionInputSchema.safeParse(req.body);
+      if (!parsed.success) return res.status(400).json({ error: "Choose a class and enter a session title and start time." });
+      const existing = await storage.getActiveSessionByHost(user.id);
+      if (existing) return res.status(409).json({ error: "Close or pause your current session before starting another." });
+      const classRecord = await storage.getClassById(parsed.data.classId, user.id);
+      if (!classRecord || classRecord.archived) return res.status(404).json({ error: "Choose one of your active classes." });
+      const startTime = parseTimestamp(parsed.data.startTime);
+      if (!Number.isFinite(startTime)) return res.status(400).json({ error: "Enter a valid session start time." });
+      const roster = await storage.getParticipants(classRecord.id, user.id);
+      if (roster.length === 0) return res.status(400).json({ error: "Add at least one participant to the class roster before starting check-in." });
+      const session = {
+        id: randomUUID(),
+        hostId: user.id,
+        hostName: user.username,
+        classId: classRecord.id,
+        className: classRecord.name,
+        title: parsed.data.title,
+        startTime,
+        lateThreshold: parsed.data.lateThreshold,
+        status: "active",
+        joinCode: makeJoinCode(),
+        announcement: "",
+        createdAt: Date.now(),
+        expectedParticipants: roster.map((person: any) => ({
+          id: person.id,
+          name: person.name,
+          identifier: person.identifier || "",
+        })),
+      };
       const created = await storage.insertSession(session);
       res.status(201).json(created);
-    } catch (e) {
-      res.status(500).json({ error: "Failed to create session" });
+    } catch {
+      res.status(500).json({ error: "The session could not be started." });
     }
   });
 
   app.get("/api/sessions/:id", requireAuth, async (req: Request, res: Response) => {
     try {
-      const session = await storage.getSession(req.params.id);
+      const user = requestUser(req);
+      if (!user) return res.status(401).json({ error: "Sign in to view this session." });
+      const session = await storage.getSessionByHost(req.params.id, user.id);
       if (!session) return res.status(404).json({ error: "Session not found" });
       res.json(session);
-    } catch (e) {
-      res.status(500).json({ error: "Failed to fetch session" });
+    } catch {
+      res.status(500).json({ error: "The session could not be loaded." });
     }
   });
 
   app.patch("/api/sessions/:id", requireAuth, async (req: Request, res: Response) => {
     try {
-      const updated = await storage.updateSession(req.params.id, req.body);
+      const user = requestUser(req);
+      if (!user) return res.status(401).json({ error: "Sign in to update this session." });
+      const current = await storage.getSessionByHost(req.params.id, user.id);
+      if (!current) return res.status(404).json({ error: "Session not found" });
+      const updates: Record<string, unknown> = {};
+      if (req.body?.status !== undefined) {
+        if (!["active", "paused", "completed"].includes(req.body.status)) {
+          return res.status(400).json({ error: "Choose a valid session status." });
+        }
+        updates.status = req.body.status;
+        if (req.body.status === "completed") updates.stoppedAt = Date.now();
+      }
+      if (req.body?.announcement !== undefined) {
+        if (typeof req.body.announcement !== "string" || req.body.announcement.length > 500) {
+          return res.status(400).json({ error: "Announcements must be 500 characters or fewer." });
+        }
+        updates.announcement = req.body.announcement.trim();
+      }
+      if (!Object.keys(updates).length) return res.status(400).json({ error: "There are no valid session changes to save." });
+      const updated = await storage.updateSession(req.params.id, updates);
       if (!updated) return res.status(404).json({ error: "Session not found" });
+      if (activeSession.data?.id === updated.id) {
+        activeSession.data = updated;
+        activeSession.lastUpdate = Date.now();
+      }
       res.json(updated);
-    } catch (e) {
-      res.status(500).json({ error: "Failed to update session" });
+    } catch {
+      res.status(500).json({ error: "The session could not be updated." });
     }
   });
 
   app.delete("/api/sessions/:id", requireAuth, async (req: Request, res: Response) => {
-    try {
-      const { id } = req.params;
-      await storage.deleteSession(id);
-      res.json({ success: true, message: "Session deleted" });
-    } catch (e) {
-      res.status(500).json({ error: "Failed to delete session" });
-    }
+    res.status(405).json({ error: "Session records are retained. Close the session instead." });
   });
 
   app.get("/api/sessions", requireAuth, async (req: Request, res: Response) => {
     try {
-      const { hostId } = req.query;
-      if (!hostId) return res.status(400).json({ error: "hostId required" });
-      const sessions = await storage.getSessionsByHost(hostId as string);
+      const user = requestUser(req);
+      if (!user) return res.status(401).json({ error: "Sign in to view session history." });
+      const sessions = await storage.getSessionsByHost(user.id);
       res.json(sessions);
-    } catch (e) {
-      res.status(500).json({ error: "Failed to list sessions" });
+    } catch {
+      res.status(500).json({ error: "Session history could not be loaded." });
     }
   });
 
   // --- Check-ins ---
   // Alias for Client.tsx compatibility (calls /api/submissions/list)
-  app.get("/api/submissions/list", async (req: Request, res: Response) => {
+  app.get("/api/submissions/list", requireAuth, async (req: Request, res: Response) => {
     try {
       const { sessionId } = req.query;
       if (!sessionId) return res.status(400).json({ error: "sessionId required" });
+      const user = requestUser(req);
+      if (!user || !(await storage.getSessionByHost(sessionId as string, user.id))) {
+        return res.status(404).json({ error: "Session not found." });
+      }
       const submissions = await storage.getSubmissions(sessionId as string);
       res.json(submissions);
-    } catch (e) {
-      res.status(500).json({ error: "Failed to fetch submissions" });
+    } catch {
+      res.status(500).json({ error: "Check-ins could not be loaded." });
     }
   });
 
   app.post("/api/checkins", async (req: Request, res: Response) => {
     try {
-      const sub = req.body;
-      const created = await storage.insertSubmission(sub);
+      const parsed = checkinInputSchema.safeParse(req.body);
+      if (!parsed.success) return res.status(400).json({ error: "Enter the name and session information requested by the host." });
+      const session = await storage.getSession(parsed.data.sessionId);
+      if (!session || session.status !== "active") {
+        return res.status(409).json({ error: "Check-in is not open for this session." });
+      }
+      const classRecord = await storage.getClassById(session.classId, session.hostId);
+      if (!classRecord) return res.status(409).json({ error: "The host's class roster is unavailable." });
+      const roster = await storage.getParticipants(session.classId, session.hostId);
+      const identifier = String(parsed.data.data?.Identifier || "").trim();
+      const attendeeName = parsed.data.clientName.trim();
+      let participant = parsed.data.participantId
+        ? roster.find((person: any) => person.id === parsed.data.participantId)
+        : undefined;
+      if (!participant && identifier) {
+        const byIdentifier = roster.filter((person: any) => String(person.identifier || "").trim().toLocaleLowerCase() === identifier.toLocaleLowerCase());
+        if (byIdentifier.length === 1) participant = byIdentifier[0];
+      }
+      if (!participant) {
+        const byName = roster.filter((person: any) => normalizeName(person.name) === normalizeName(attendeeName));
+        if (byName.length > 1) return res.status(409).json({ error: "More than one roster entry has that name. Enter the identifier the host uses." });
+        if (byName.length === 1) participant = byName[0];
+      }
+      if (!participant) return res.status(403).json({ error: "The host could not match you to this class roster. Check your name or identifier with the host." });
+      if (normalizeName(participant.name) !== normalizeName(attendeeName)) {
+        return res.status(403).json({ error: "The name does not match the selected roster entry." });
+      }
+      if (participant.identifier && String(participant.identifier).trim().toLocaleLowerCase() !== identifier.toLocaleLowerCase()) {
+        return res.status(403).json({ error: "Enter the identifier the host has on the roster." });
+      }
+      const existing = await storage.getSubmissions(session.id);
+      if (existing.some((row: any) => row.participantId === participant.id)) {
+        return res.status(409).json({ error: "You are already checked in for this session." });
+      }
+      const timestamp = Date.now();
+      const checkinResult = await storage.insertUniqueCheckin({
+        id: randomUUID(),
+        sessionId: session.id,
+        userId: session.hostId,
+        clientId: randomUUID(),
+        participantId: participant.id,
+        clientName: participant.name,
+        timestamp,
+        status: computedCheckinStatus({ timestamp }, session),
+        data: { Name: participant.name, Identifier: participant.identifier || "" },
+      });
+      if (checkinResult.duplicate) return res.status(409).json({ error: "You are already checked in for this session." });
+      const created = checkinResult.record;
+      broadcastToClients("checkin", { sessionId: session.id, submission: created });
       res.status(201).json(created);
-    } catch (e) {
-      res.status(500).json({ error: "Failed to submit check-in" });
+    } catch {
+      res.status(500).json({ error: "Your check-in could not be recorded." });
     }
   });
 
   app.get("/api/checkins/:sessionId", requireAuth, async (req: Request, res: Response) => {
     try {
+      const user = requestUser(req);
+      if (!user || !(await storage.getSessionByHost(req.params.sessionId, user.id))) {
+        return res.status(404).json({ error: "Session not found." });
+      }
       const submissions = await storage.getSubmissions(req.params.sessionId);
       res.json(submissions);
-    } catch (e) {
-      res.status(500).json({ error: "Failed to fetch submissions" });
+    } catch {
+      res.status(500).json({ error: "Check-ins could not be loaded." });
     }
   });
 
   app.patch("/api/checkins/:id", requireAuth, async (req: Request, res: Response) => {
     try {
-      const updated = await storage.updateSubmission(req.params.id, req.body);
-      if (!updated) return res.status(404).json({ error: "Submission not found" });
+      const user = requestUser(req);
+      if (!user) return res.status(401).json({ error: "Sign in to correct a check-in." });
+      const current = await storage.getSubmission(req.params.id);
+      if (!current) return res.status(404).json({ error: "Check-in not found." });
+      const session = await storage.getSessionByHost(current.sessionId, user.id);
+      if (!session) return res.status(404).json({ error: "Check-in not found." });
+      const status = req.body?.status;
+      const reason = typeof req.body?.reason === "string" ? req.body.reason.trim() : String(req.body?.correction?.reason || "").trim();
+      if (!["present", "late"].includes(status) || !reason || reason.length > 500) {
+        return res.status(400).json({ error: "Choose present or late and enter a reason for the change." });
+      }
+      const previousStatus = computedCheckinStatus(current, session);
+      const correction = {
+        reason,
+        changedAt: new Date().toISOString(),
+        changedBy: user.username,
+        previousStatus,
+      };
+      const updated = await storage.updateSubmission(req.params.id, { status, manualOverride: true, correction });
+      if (!updated) return res.status(404).json({ error: "Check-in not found." });
+      await storage.createAttendanceAudit(user.id, {
+        sessionId: session.id,
+        checkinId: current.id,
+        participantId: current.participantId,
+        previousStatus,
+        status,
+        reason,
+        changedAt: correction.changedAt,
+        changedBy: user.username,
+      });
       res.json(updated);
-    } catch (e) {
-      res.status(500).json({ error: "Failed to update submission" });
+    } catch {
+      res.status(500).json({ error: "The check-in could not be corrected." });
+    }
+  });
+
+  app.get("/api/sessions/:id/details", requireAuth, async (req, res) => {
+    try {
+      const user = requestUser(req);
+      const session = user ? await storage.getSessionByHost(req.params.id, user.id) : undefined;
+      if (!session) return res.status(404).json({ error: "Session not found." });
+      const [checkins, exceptions, correctionAudits, correctionRequests] = await Promise.all([
+        storage.getSubmissions(session.id),
+        storage.getAttendanceExceptions(session.id, user!.id),
+        storage.getAttendanceAudits(session.id, user!.id),
+        storage.getCorrectionRequests(session.id, user!.id),
+      ]);
+      res.json({ session, checkins, exceptions, correctionAudits, correctionRequests });
+    } catch {
+      res.status(500).json({ error: "Session attendance details could not be loaded." });
+    }
+  });
+
+  app.post("/api/sessions/:id/exceptions", requireAuth, async (req, res) => {
+    const parsed = exceptionInputSchema.safeParse(req.body);
+    if (!parsed.success) return res.status(400).json({ error: "Choose a status and enter a reason." });
+    try {
+      const user = requestUser(req);
+      const session = user ? await storage.getSessionByHost(req.params.id, user.id) : undefined;
+      if (!session) return res.status(404).json({ error: "Session not found." });
+      const participant = (session.expectedParticipants || []).find((person: any) => person.id === parsed.data.participantId);
+      if (!participant) return res.status(404).json({ error: "Participant is not on this session's roster." });
+      const current = (await storage.getAttendanceExceptions(session.id, user!.id))
+        .find((exception: any) => exception.participantId === participant.id);
+      const changedAt = new Date().toISOString();
+      const exception = await storage.saveAttendanceException(user!.id, {
+        sessionId: session.id,
+        participantId: participant.id,
+        participantName: participant.name,
+        status: parsed.data.status,
+        reason: parsed.data.reason,
+        changedAt,
+        changedBy: user!.username,
+        previousStatus: current?.status,
+      }, {
+        previousStatus: current?.status || "not_checked_in",
+        changedAt,
+        changedBy: user!.username,
+      });
+      res.json(exception);
+    } catch {
+      res.status(500).json({ error: "The attendance exception could not be saved." });
+    }
+  });
+
+  app.post("/api/correction-requests", async (req, res) => {
+    const parsed = correctionRequestInputSchema.safeParse(req.body);
+    if (!parsed.success) return res.status(400).json({ error: "Choose a check-in and enter a reason." });
+    try {
+      const checkin = await storage.getSubmission(parsed.data.checkinId);
+      if (!checkin || checkin.sessionId !== parsed.data.sessionId) return res.status(404).json({ error: "Check-in not found." });
+      const session = await storage.getSession(checkin.sessionId);
+      if (!session) return res.status(404).json({ error: "Session not found." });
+      const existing = await storage.getCorrectionRequests(session.id, session.hostId);
+      if (existing.some((item: any) => item.checkinId === checkin.id && item.status === "pending")) {
+        return res.status(409).json({ error: "A correction request for this check-in is already awaiting review." });
+      }
+      const created = await storage.createCorrectionRequest(session.hostId, {
+        sessionId: session.id,
+        checkinId: checkin.id,
+        participantId: checkin.participantId,
+        participantName: checkin.clientName,
+        reason: parsed.data.reason,
+        submittedAt: new Date().toISOString(),
+      });
+      res.status(201).json(created);
+    } catch {
+      res.status(500).json({ error: "The correction request could not be sent." });
+    }
+  });
+
+  app.patch("/api/correction-requests/:id", requireAuth, async (req, res) => {
+    const parsed = z.object({
+      status: z.enum(["approved", "rejected", "dismissed"]),
+      reviewNote: z.string().max(500).optional().default(""),
+    }).safeParse(req.body);
+    if (!parsed.success) return res.status(400).json({ error: "Choose a valid review decision." });
+    try {
+      const user = requestUser(req);
+      if (!user) return res.status(401).json({ error: "Sign in to review requests." });
+      const request = await storage.getCorrectionRequest(req.params.id, user.id);
+      if (!request || request.status !== "pending") return res.status(404).json({ error: "Pending request not found." });
+      const reviewed = await storage.reviewCorrectionRequest(req.params.id, user.id, {
+        ...parsed.data,
+        reviewedAt: new Date().toISOString(),
+        reviewedBy: user.username,
+      });
+      if (!reviewed) return res.status(404).json({ error: "Pending request not found." });
+      res.json(reviewed);
+    } catch {
+      res.status(500).json({ error: "The correction request could not be reviewed." });
     }
   });
 
   // --- Auth ---
   app.post("/api/auth/register", async (req: Request, res: Response) => {
     try {
-      const { username, password } = req.body;
-      if (!username || !password) return res.status(400).json({ error: "username and password required" });
+      const parsed = z.object({
+        username: z.string().trim().regex(/^[a-zA-Z0-9._-]{3,40}$/),
+        password: z.string().min(12).max(256),
+      }).safeParse(req.body);
+      if (!parsed.success) return res.status(400).json({ error: "Use a 3–40 character username and a password with at least 12 characters." });
+      const { username, password } = parsed.data;
       const existing = await storage.getUserByUsername(username);
-      if (existing) return res.status(409).json({ error: "Username already exists" });
-      const user = await storage.createUser({ username, password });
+      if (existing) return res.status(409).json({ error: "Username already exists." });
+      const user = await storage.createUser({ username, password: hashPassword(password) });
       res.status(201).json({ id: user.id, username: user.username });
-    } catch (e) {
-      res.status(500).json({ error: "Failed to register" });
+    } catch {
+      res.status(500).json({ error: "The account could not be created." });
     }
   });
 
   app.post("/api/auth/login", async (req: Request, res: Response) => {
     try {
-      const { username, password } = req.body;
-      if (!username || !password) return res.status(400).json({ error: "username and password required" });
-      const user = await storage.getUserByUsername(username);
-      if (!user) return res.status(401).json({ error: "Invalid credentials" });
-      
-      // Verify password
-      const userWithPassword = user as any;
-      if (userWithPassword.password !== password) {
-        return res.status(401).json({ error: "Invalid credentials" });
+      const parsed = z.object({
+        username: z.string().trim().min(1).max(80),
+        password: z.string().min(1).max(256),
+      }).safeParse(req.body);
+      if (!parsed.success) return res.status(400).json({ error: "Enter your username and password." });
+      const user = await storage.getUserByUsername(parsed.data.username);
+      if (!user || !verifyPassword(String((user as any).password || ""), parsed.data.password)) {
+        return res.status(401).json({ error: "Invalid username or password." });
       }
-      
-      // Issue JWT on successful login
+      const userWithPassword = user as any;
+      if (!String(userWithPassword.password).startsWith("scrypt$")) {
+        await storage.updateUser(user.id, { password: hashPassword(parsed.data.password) });
+      }
       const token = issueToken({ id: user.id, username: user.username });
       res.json({ id: user.id, username: user.username, token });
-    } catch (e) {
-      res.status(500).json({ error: "Failed to login" });
+    } catch {
+      res.status(500).json({ error: "Sign-in is temporarily unavailable." });
     }
   });
 
-  app.get("/api/auth/me", async (req: Request, res: Response) => {
-    // For demo: no real session, just echo userId param
-    const { userId } = req.query;
-    if (!userId) return res.status(400).json({ error: "userId required" });
-    const user = await storage.getUser(userId as string);
-    if (!user) return res.status(404).json({ error: "User not found" });
-    res.json({ id: user.id, username: user.username });
+  app.get("/api/auth/me", requireAuth, async (req: Request, res: Response) => {
+    const user = requestUser(req);
+    if (!user) return res.status(401).json({ error: "Sign in again to continue." });
+    const record = await storage.getUser(user.id);
+    if (!record) return res.status(404).json({ error: "User not found." });
+    res.json({ id: record.id, username: record.username });
   });
 
   // --- KnoMiFACE API Endpoints ---
@@ -582,7 +967,7 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
       }
 
       // Import the matcher
-      const { matchFace, Identity } = await import('./face-matcher');
+      const { matchFace } = await import('./face-matcher');
       
       // Get all enrolled identities
       const identities = await storage.getAllFaceIdentities();
