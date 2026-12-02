@@ -92,14 +92,14 @@ export default function HostDashboard() {
   // const { data: session } = useQuery(...)
   
   // State Hooks (Must be at the top)
-  const [hostName, setHostName] = useState("Local Check-in PC");
+  const [hostName, setHostName] = useState("");
+  const [sessionDate, setSessionDate] = useState(format(new Date(), "yyyy-MM-dd"));
   const [startTime, setStartTime] = useState(format(new Date(), "HH:mm"));
   const [autoStartTime, setAutoStartTime] = useState(true);
   const [lateThreshold, setLateThreshold] = useState("15");
   const [newFieldLabel, setNewFieldLabel] = useState("");
   const [newFieldType, setNewFieldType] = useState<FormField["type"]>("text");
-  const [useBiometrics, setUseBiometrics] = useState(true);
-  const [requireProfilePicture, setRequireProfilePicture] = useState(true);
+  const [requireProfilePicture, setRequireProfilePicture] = useState(false);
   const [allowAvatars, setAllowAvatars] = useState(false);
   const [selectedParticipant, setSelectedParticipant] = useState<any>(null);
   const [showOverrideDialog, setShowOverrideDialog] = useState<string | null>(null);
@@ -107,10 +107,12 @@ export default function HostDashboard() {
   const [showBiometricBreakdown, setShowBiometricBreakdown] = useState(false);
   const [showLateBreakdown, setShowLateBreakdown] = useState(false);
   const [activeTab, setActiveTab] = useState("live");
+  const [searchTerm, setSearchTerm] = useState("");
   const [showShareModal, setShowShareModal] = useState(false);
   const [showFullQR, setShowFullQR] = useState(false);
   const [copied, setCopied] = useState(false);
-  const [currentMonth, setCurrentMonth] = useState(new Date());
+  const [isStarting, setIsStarting] = useState(false);
+  const [hostLoadError, setHostLoadError] = useState("");
   const { config: serverConfig } = useServerConfig();
   const [schema, setSchema] = useState<FormField[]>([
     { id: "1", label: "Full Name", type: "text", required: true, unique: true }, // Always unique
@@ -168,33 +170,25 @@ export default function HostDashboard() {
   );
 
   // Sync session to server whenever it changes
-  const { post: postAPI } = useServerAPI();
+  const { post: postAPI, patch: patchAPI, get: apiGet } = useServerAPI();
   const { isAuthenticated, user, logout } = useServerAuth();
   const sessionSyncRef = useRef(false);
+  const requestedSessionId = new URLSearchParams(window.location.search).get("session");
   
   // Load host session from server on mount
   useEffect(() => {
-    if (isAuthenticated) {
-      console.log("Loading host session from server...");
-      postAPI("/api/host/session", {})
-        .then((data: any) => {
-          console.log("Host session response:", data);
-          if (data.session && data.session.status !== 'completed') {
-            console.log("Restoring session:", data.session.id, "Status:", data.session.status);
-            setSession(data.session);
-            if (data.submissions && data.submissions.length > 0) {
-              console.log("Restoring", data.submissions.length, "submissions");
-              setSubmissions(data.submissions);
-            }
-            // Enable sync after loading is complete
-            sessionSyncRef.current = true;
-          } else {
-            console.log("No active session found or session is completed");
-          }
-        })
-        .catch(err => console.error("Failed to load host session:", err));
-    }
-  }, [isAuthenticated]);
+    if (!isAuthenticated) return;
+    const restore = requestedSessionId
+      ? apiGet(`/api/sessions/${encodeURIComponent(requestedSessionId)}`).then((record: any) => ({ session: record }))
+      : postAPI("/api/host/session", {});
+    restore.then((data: any) => {
+      if (data.session && data.session.status !== "completed") {
+        setSession(data.session);
+        if (Array.isArray(data.submissions)) setSubmissions(data.submissions);
+        sessionSyncRef.current = true;
+      }
+    }).catch((error: unknown) => setHostLoadError(error instanceof Error ? error.message : "Couldn't restore your session."));
+  }, [isAuthenticated, requestedSessionId, apiGet, postAPI]);
   
   useEffect(() => {
     if (session && isAuthenticated && sessionSyncRef.current) {
@@ -208,38 +202,15 @@ export default function HostDashboard() {
   // Load submissions from server when session loads
   useEffect(() => {
     if (session?.id && submissions.length === 0) {
-      postAPI("/api/submissions/list", { sessionId: session.id })
+      apiGet(`/api/submissions/list?sessionId=${encodeURIComponent(session.id)}`)
         .then((data: any) => {
-          if (data.submissions) setSubmissions(data.submissions);
+          setSubmissions(Array.isArray(data) ? data : []);
         })
         .catch(err => console.error("Failed to load submissions:", err));
     }
   }, [session?.id]);
 
-  // Derived Values
-  /**
-   * BIOMETRIC LOGIN IMPLEMENTATION GUIDE (WebAuthn)
-   * 
-   * To implement real biometric login on a local network:
-   * 
-   * 1. SECURE CONTEXT (HTTPS):
-   *    - WebAuthn requires HTTPS.
-   *    - Solution: Install 'vite-plugin-mkcert' and enable https: true in vite.config.ts.
-   * 
-   * 2. FRONTEND CEREMONY (Registration/Login):
-   *    - Use '@simplewebauthn/browser' for handling the client-side binary data.
-   *    - Registration: Fetch options from server -> startRegistration(options) -> Send response to server.
-   *    - Login: Fetch options -> startAuthentication(options) -> Send response to server.
-   * 
-   * 3. BACKEND REQUIREMENTS (Graduation Needed):
-   *    - Use '@simplewebauthn/server' to generate challenges and verify responses.
-   *    - rpID must match the IP/Domain used in the browser (e.g., '192.168.x.x').
-   *    - Store Public Key and Credential ID in a database (e.g., Drizzle ORM).
-   * 
-   * 4. AUTHENTICATION FLOW:
-   *    - Replace the mock 'faceVerified' logic in HostDashboard and Client pages 
-   *      with actual WebAuthn verification results.
-   */
+  // Derived values use only records returned for this session.
   const shareUrl = serverConfig 
     ? `${serverConfig.baseUrl}/client?session=${session?.id || 'active'}`
     : `${window.location.origin}/client?session=${session?.id || 'active'}`;
@@ -247,7 +218,7 @@ export default function HostDashboard() {
   const [sessionHistory, setSessionHistory] = useState<any[]>([]);
   const [isLoadingHistory, setIsLoadingHistory] = useState(false);
   
-  const { get: apiGet, post: apiPost } = useServerAPI();
+  const { post: apiPost } = useServerAPI();
   
   useEffect(() => {
     if (isAuthenticated && user) {
@@ -267,52 +238,10 @@ export default function HostDashboard() {
     }
   }, [isAuthenticated, user, apiGet]);
   
-  const [masterRegistry, setMasterRegistry] = useState<any[]>([]);
-  
-  // Fetch registry from server API
-  useEffect(() => {
-    if (session?.id) {
-      apiGet(`/api/face/enrolled`)
-        .then(data => {
-          if (data.identities) {
-            setMasterRegistry(data.identities.map((identity: any) => ({
-              name: identity.name,
-              photo: identity.photo,
-              participantId: identity.name,
-              userId: identity.name,
-              enrollmentDate: identity.createdAt
-            })));
-          }
-        })
-        .catch(err => console.error("Failed to load registry:", err));
-    }
-  }, [session?.id, apiGet]);
-  const filteredHistory = session && session.hostName 
-    ? sessionHistory.filter((h: any) => h.hostName === session.hostName)
-    : sessionHistory;
-  
-  const totalEnrolled = masterRegistry.length;
   const presentCount = submissions.length;
   const biometricSuccess = presentCount > 0 
     ? (submissions.filter(s => s.faceVerified).length / presentCount) * 100 
-    : 100;
-
-  const attendanceRate = totalEnrolled > 0 
-    ? Math.round((presentCount / totalEnrolled) * 100) 
     : 0;
-  
-  const SYSTEM_AVERAGE = filteredHistory.length > 0 
-    ? Math.round(filteredHistory.reduce((acc: number, curr: any) => acc + (curr.attendanceRate || 0), 0) / filteredHistory.length)
-    : 0;
-
-  const sessionHealth = attendanceRate >= 90 
-    ? "Excellent" 
-    : attendanceRate >= 75 
-      ? "Good" 
-      : attendanceRate >= 60 
-        ? "Average" 
-        : "Below Average";
-  const healthDescription = `Your attendance is ${Math.abs(attendanceRate - SYSTEM_AVERAGE)}% ${attendanceRate >= SYSTEM_AVERAGE ? 'higher' : 'lower'} than your historical average (${SYSTEM_AVERAGE}%).`;
 
   // Handlers
   const copyToClipboard = async () => {
@@ -350,8 +279,7 @@ export default function HostDashboard() {
     }
   };
 
-  const startSession = (hostName: string, formSchema: FormField[], startTime: number, lateThreshold: number, options: any) => {
-    const sessionId = Math.random().toString(36).substr(2, 9);
+  const startSession = (hostName: string, formSchema: FormField[], startTime: number, lateThreshold: number, options: any, sessionId: string) => {
     const newSession = {
       id: sessionId,
       hostId: user?.id || "host_1",
@@ -372,17 +300,14 @@ export default function HostDashboard() {
   const pauseSession = async () => {
     if (session) {
       const updated = { ...session, status: "paused" as const };
-      setSession(updated);
-      
       try {
-        // Update on server
-        await apiPost(`/api/sessions/${session.id}`, updated);
-        console.log("✅ Session paused");
+        await patchAPI(`/api/sessions/${session.id}`, updated);
+        await postAPI("/api/session/sync", { session: updated });
+        setSession(updated);
       } catch (err) {
-        console.error("Failed to pause session:", err);
+        window.alert(err instanceof Error ? err.message : "Could not pause this session.");
+        return;
       }
-      
-      // Broadcast pause event to all connected clients
       wsSend("session-update", { session: updated, event: "paused" });
     }
   };
@@ -390,14 +315,13 @@ export default function HostDashboard() {
   const resumeSession = async () => {
     if (session) {
       const updated = { ...session, status: "active" as const };
-      setSession(updated);
-      
       try {
-        // Update on server
-        await apiPost(`/api/sessions/${session.id}`, updated);
-        console.log("✅ Session resumed");
+        await patchAPI(`/api/sessions/${session.id}`, updated);
+        await postAPI("/api/session/sync", { session: updated });
+        setSession(updated);
       } catch (err) {
-        console.error("Failed to resume session:", err);
+        window.alert(err instanceof Error ? err.message : "Could not resume this session.");
+        return;
       }
       
       // Broadcast resume event to all connected clients
@@ -411,13 +335,8 @@ export default function HostDashboard() {
       const completed = { ...session, status: "completed" as const, stoppedAt: Date.now() };
       
       try {
-        // Update the session on server
-        await apiPost(`/api/sessions/${session.id}`, completed);
-        console.log("✅ Session marked as completed");
-        
-        // Then clear from active session
-        await postAPI("/api/session/sync", { session: null });
-        console.log("✅ Session cleared from active");
+        await patchAPI(`/api/sessions/${session.id}`, completed);
+        await postAPI("/api/session/sync", { session: completed });
         
         // Refresh session history
         if (user?.id) {
@@ -425,7 +344,8 @@ export default function HostDashboard() {
           setSessionHistory(Array.isArray(data) ? data : []);
         }
       } catch (err) {
-        console.error("Failed to stop session:", err);
+        window.alert(err instanceof Error ? err.message : "Could not close this session.");
+        return;
       }
     }
     
@@ -437,41 +357,31 @@ export default function HostDashboard() {
     wsSend("session-update", { session: null, event: "stopped" });
   };
 
-  const nextMonth = () => setCurrentMonth(new Date(currentMonth.getFullYear(), currentMonth.getMonth() + 1, 1));
-  const prevMonth = () => setCurrentMonth(new Date(currentMonth.getFullYear(), currentMonth.getMonth() - 1, 1));
-
-  const handleManualOverride = (participantId: string) => setShowOverrideDialog(participantId);
+  const handleManualOverride = async (submissionId: string) => {
+    if (!window.confirm("Mark this check-in as on time? The record will be flagged as manually corrected.")) return;
+    try {
+      const updated = await patchAPI(`/api/checkins/${submissionId}`, { status: "present", manualOverride: true });
+      setSubmissions(current => current.map(item => item.id === submissionId ? { ...item, ...updated } : item));
+    } catch (error) {
+      window.alert(error instanceof Error ? error.message : "Could not correct this check-in.");
+    }
+  };
 
   const exportToExcel = () => {
     if (!session) return;
     
-    // Sort logic: Present first, then absent, both sub-sorted alphabetically
-    const presentClients = submissions.map(s => s.clientName);
-    const sortedRegistry = [...masterRegistry].sort((a: any, b: any) => {
-      const aPresent = presentClients.includes(a.name);
-      const bPresent = presentClients.includes(b.name);
-      
-      if (aPresent && !bPresent) return -1;
-      if (!aPresent && bPresent) return 1;
-      return a.name.localeCompare(b.name);
-    });
-
-    const data = sortedRegistry.map((participant: any) => {
-      const submission = submissions.find(s => s.clientName === participant.name);
+    const data = submissions.map((submission: any) => {
       const row: any = {};
-      
-      // Include all form fields
       session.formSchema.forEach((f: FormField) => {
         if (f.type !== "face_id") {
-          row[f.label] = participant.data?.[f.label] || participant[f.id] || submission?.data[f.label] || "—";
+          row[f.label] = submission.data?.[f.label] ?? "—";
         }
       });
-      
-      row["Status"] = submission ? (submission.status || "present").toUpperCase() : "ABSENT";
-      row["Check-in Time"] = submission ? format(submission.timestamp, "HH:mm:ss") : "—";
-      row["Verification"] = submission ? (submission.faceVerified ? "Biometric" : "Manual") : "—";
-      row["Attendance"] = submission ? "PRESENT" : "ABSENT";
-      
+      row["Name"] = submission.clientName;
+      row["Status"] = (submission.status || "present").toUpperCase();
+      row["Check-in Time"] = format(new Date(submission.timestamp), "HH:mm:ss");
+      row["Check-in method"] = submission.faceVerified ? "Face matching" : "Standard check-in";
+      row["Manual correction"] = submission.manualOverride ? "Yes" : "No";
       return row;
     });
 
@@ -484,53 +394,36 @@ export default function HostDashboard() {
   const exportToWord = () => {
     if (!session) return;
 
-    // Sort logic: Present first, then absent, both sub-sorted alphabetically
-    const presentClients = submissions.map(s => s.clientName);
-    const sortedRegistry = [...masterRegistry].sort((a: any, b: any) => {
-      const aPresent = presentClients.includes(a.name);
-      const bPresent = presentClients.includes(b.name);
-      
-      if (aPresent && !bPresent) return -1;
-      if (!aPresent && bPresent) return 1;
-      return a.name.localeCompare(b.name);
-    });
-
     const doc = new Document({
       sections: [{
         children: [
           new Paragraph({ text: `ATTENDANCE REPORT: ${session.hostName}`, heading: HeadingLevel.HEADING_1 }),
           new Paragraph({ text: `Date: ${format(new Date(), "PPPP")}` }),
-          new Paragraph({ text: `Total Participants: ${masterRegistry.length}` }),
-          new Paragraph({ text: `Present: ${submissions.length} | Absent: ${masterRegistry.length - submissions.length}` }),
+          new Paragraph({ text: `Recorded check-ins: ${submissions.length}` }),
+          new Paragraph({ text: `Late arrivals: ${submissions.filter(s => s.status === "late").length}` }),
+          new Paragraph({ text: `Rule: on time through ${session.lateThreshold} minute(s) after the configured start time. No expected class roster is stored, so absent totals are not calculated.` }),
           new Paragraph({ text: "" }),
           new Table({
             width: { size: 100, type: WidthType.PERCENTAGE },
             rows: [
               new TableRow({
                 children: [
-                  ...session.formSchema.filter((f: FormField) => f.type !== "face_id").map((f: FormField) => new TableCell({ children: [new Paragraph({ text: f.label, style: "strong" })], shading: { fill: "f2f2f2" } })),
+                  new TableCell({ children: [new Paragraph({ text: "Name", style: "strong" })], shading: { fill: "f2f2f2" } }),
+                  ...session.formSchema.filter((f: FormField) => f.type !== "face_id" && f.label !== "Full Name").map((f: FormField) => new TableCell({ children: [new Paragraph({ text: f.label, style: "strong" })], shading: { fill: "f2f2f2" } })),
                   new TableCell({ children: [new Paragraph({ text: "Status", style: "strong" })], shading: { fill: "f2f2f2" } }),
                   new TableCell({ children: [new Paragraph({ text: "Check-in", style: "strong" })], shading: { fill: "f2f2f2" } }),
-                  new TableCell({ children: [new Paragraph({ text: "Attendance", style: "strong" })], shading: { fill: "f2f2f2" } }),
                 ]
               }),
-              ...sortedRegistry.map((participant: any) => {
-                const submission = submissions.find(s => s.clientName === participant.name);
+              ...submissions.map((submission: any) => {
                 return new TableRow({
                   children: [
-                    ...session.formSchema.filter((f: FormField) => f.type !== "face_id").map((f: FormField) => {
-                      const value = participant.data?.[f.label] || participant[f.id] || submission?.data[f.label] || "—";
+                    new TableCell({ children: [new Paragraph({ text: submission.clientName || "—" })] }),
+                    ...session.formSchema.filter((f: FormField) => f.type !== "face_id" && f.label !== "Full Name").map((f: FormField) => {
+                      const value = submission.data?.[f.label] || "—";
                       return new TableCell({ children: [new Paragraph({ text: value.toString() })] });
                     }),
-                    new TableCell({ 
-                      children: [new Paragraph({ text: submission ? (submission.status || "present").toUpperCase() : "ABSENT" })],
-                      shading: submission ? undefined : { fill: "fff1f1" } 
-                    }),
-                    new TableCell({ children: [new Paragraph({ text: submission ? format(submission.timestamp, "p") : "—" })] }),
-                    new TableCell({ 
-                      children: [new Paragraph({ text: submission ? "PRESENT" : "ABSENT" })],
-                      shading: submission ? undefined : { fill: "fff1f1" }
-                    }),
+                    new TableCell({ children: [new Paragraph({ text: (submission.status || "present").toUpperCase() })] }),
+                    new TableCell({ children: [new Paragraph({ text: format(new Date(submission.timestamp), "p") })] }),
                   ]
                 });
               })
@@ -563,27 +456,40 @@ export default function HostDashboard() {
   const updateFieldLabel = (id: string, newLabel: string) => setSchema(schema.map(f => f.id === id ? { ...f, label: newLabel } : f));
   const updateFieldType = (id: string, newType: FormField["type"]) => setSchema(schema.map(f => f.id === id ? { ...f, type: newType } : f));
 
-  const handleStart = () => {
+  const handleStart = async () => {
+    if (!hostName.trim()) {
+      window.alert("Add a session name before starting check-in.");
+      return;
+    }
     const finalSchema = [...schema];
-    if (useBiometrics) {
-      finalSchema.push({ 
-        id: "biometric_id", 
-        label: "Identity Verification", 
-        type: "face_id", 
-        required: true,
-        unique: false 
-      });
-    }
-    let startTimestamp = new Date();
-    if (!autoStartTime) {
-      const [hours, minutes] = startTime.split(':').map(Number);
-      startTimestamp.setHours(hours, minutes, 0, 0);
-    }
-    startSession(hostName, finalSchema, startTimestamp.getTime(), parseInt(lateThreshold), {
+    const sessionStartTime = autoStartTime ? format(new Date(), "HH:mm") : startTime;
+    const startTimestamp = new Date(`${sessionDate}T${sessionStartTime}:00`);
+    const sessionId = Math.random().toString(36).slice(2, 11);
+    const payload = {
+      id: sessionId,
+      hostId: user?.id,
+      hostName: hostName.trim(),
+      status: "active",
+      formSchema: finalSchema,
+      startTime: startTimestamp.getTime(),
+      lateThreshold: Number(lateThreshold) || 0,
       requireProfilePicture,
-      allowAvatars
-    });
-    setShowShareModal(true);
+      allowAvatars,
+      createdAt: Date.now(),
+    };
+    setIsStarting(true);
+    try {
+      const created = await apiPost("/api/sessions", payload);
+      startSession(hostName.trim(), finalSchema, startTimestamp.getTime(), Number(lateThreshold) || 0, {
+        requireProfilePicture,
+        allowAvatars
+      }, created?.id || sessionId);
+      setShowShareModal(true);
+    } catch (error) {
+      window.alert(error instanceof Error ? error.message : "Could not create this session. Check your connection and try again.");
+    } finally {
+      setIsStarting(false);
+    }
   };
   
   const addQuickField = (label: string, type: FormField["type"]) => setSchema([...schema, { id: Math.random().toString(), label, type, required: true, unique: false }]);
@@ -603,23 +509,9 @@ export default function HostDashboard() {
     stopSession();
   };
 
-  const getAnalytics = (participant: any) => {
-    if (!participant) return null;
-    return { 
-      rate: 0, 
-      score: "0",
-      attended: 0, 
-      totalSched: 0 
-    };
-  };
-
-  const analytics = getAnalytics(selectedParticipant);
-  const daysInMonth = new Date(currentMonth.getFullYear(), currentMonth.getMonth() + 1, 0).getDate();
-  const firstDayOfMonth = new Date(currentMonth.getFullYear(), currentMonth.getMonth(), 1).getDay();
-  const monthNameLabel = format(currentMonth, "MMM yyyy");
-
   // Conditional Rendering Logic (Must be after all hooks)
   if (!session) {
+    if (!isAuthenticated) return <LoginModal />;
     return (
       <div className="min-h-screen bg-muted/30 p-8 flex flex-col items-center">
         <div className="w-full max-w-2xl mb-6">
@@ -631,15 +523,16 @@ export default function HostDashboard() {
           <div className="flex items-center gap-4 mb-6">
             <div className="p-3 bg-primary/10 rounded-xl text-primary"><ScanFace className="w-6 h-6" /></div>
             <div>
-              <h1 className="text-2xl font-bold">Configure Attendance System</h1>
-              <p className="text-muted-foreground">Setup host server</p>
+              <h1 className="font-display text-2xl font-extrabold">Set up a session</h1>
+              <p className="text-muted-foreground">Name the meeting, set its start time, and invite attendees.</p>
             </div>
           </div>
           <div className="space-y-6">
             <div className="space-y-4">
               <div className="space-y-2">
-                <Label>Session Title</Label>
+                  <Label htmlFor="session-title">Session name</Label>
                 <Input 
+                    id="session-title"
                   className="w-full h-12 text-lg font-semibold" 
                   value={hostName} 
                   onChange={(e) => setHostName(e.target.value)} 
@@ -653,9 +546,10 @@ export default function HostDashboard() {
                   Host Profile Photo <span className="text-[10px] font-normal lowercase opacity-70">(Optional)</span>
                 </Label>
                 <div className="flex items-center gap-4 p-3 bg-muted/30 rounded-xl border border-dashed border-border/50">
-                  <div 
+                  <button type="button"
                     onClick={() => document.getElementById('host-photo-upload')?.click()}
                     className="w-14 h-14 rounded-xl bg-background border-2 border-dashed border-primary/20 flex flex-col items-center justify-center cursor-pointer hover:bg-primary/5 transition-all overflow-hidden shrink-0"
+                    aria-label="Upload host profile photo"
                   >
                     {hostPhoto ? (
                       <img src={hostPhoto} className="w-full h-full object-cover" alt="Host" />
@@ -663,7 +557,7 @@ export default function HostDashboard() {
                       <Plus className="w-5 h-5 text-muted-foreground" />
                     )}
                     <input id="host-photo-upload" type="file" accept="image/*" className="hidden" onChange={handleHostPhotoUpload} />
-                  </div>
+                  </button>
                   <div className="space-y-1">
                     <p className="text-[11px] font-medium leading-none">Upload your photo</p>
                     <p className="text-[10px] text-muted-foreground">This helps participants identify you.</p>
@@ -671,36 +565,37 @@ export default function HostDashboard() {
                 </div>
               </div>
             </div>
-            <div className="grid grid-cols-2 gap-4">
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+              <div className="space-y-2">
+                <Label htmlFor="session-date">Session date</Label>
+                <Input id="session-date" type="date" value={sessionDate} onChange={(e) => setSessionDate(e.target.value)} />
+              </div>
               <div className="space-y-2">
                 <div className="flex items-center justify-between">
-                  <Label>Start Time</Label>
+                  <Label htmlFor="session-start-time">Start time</Label>
                   <div className="flex items-center gap-2">
                     <span className="text-[10px] font-bold text-muted-foreground uppercase">Auto</span>
                     <Switch className="scale-75" checked={autoStartTime} onCheckedChange={setAutoStartTime} />
                   </div>
                 </div>
-                <Input type="time" value={startTime} onChange={(e) => setStartTime(e.target.value)} disabled={autoStartTime} className={autoStartTime ? "opacity-50" : ""} />
+                <Input id="session-start-time" type="time" value={startTime} onChange={(e) => setStartTime(e.target.value)} disabled={autoStartTime} className={autoStartTime ? "opacity-50" : ""} />
               </div>
               <div className="space-y-2">
-                <Label>Late Threshold (mins)</Label>
-                <Input type="number" value={lateThreshold} onChange={(e) => setLateThreshold(e.target.value)} />
+                <Label htmlFor="late-threshold">Late after (minutes)</Label>
+                <Input id="late-threshold" type="number" min="0" value={lateThreshold} onChange={(e) => setLateThreshold(e.target.value)} />
               </div>
             </div>
             <Separator />
-            <div className="flex items-center justify-between p-4 bg-primary/5 rounded-xl border border-primary/20">
-              <div className="space-y-1">
-                <Label className="text-sm font-bold flex items-center gap-2"><ScanFace className="w-4 h-4 text-primary" /> Require Biometrics</Label>
-                <p className="text-xs text-muted-foreground">Participants must verify with Face ID</p>
-              </div>
-              <Switch checked={useBiometrics} onCheckedChange={setUseBiometrics} />
+            <div className="flex items-start gap-3 rounded-xl border border-primary/20 bg-primary/5 p-4">
+              <ScanFace className="mt-0.5 h-4 w-4 shrink-0 text-primary" />
+              <div className="space-y-1"><p className="text-sm font-bold">Check-in method</p><p className="text-xs leading-5 text-muted-foreground">Standard name-and-details check-in is available to every attendee. Face matching is optional, but it is not configured in this session flow.</p></div>
             </div>
 
             <div className="space-y-3">
               <div className="flex items-center justify-between p-4 bg-muted/30 rounded-xl border border-border/50">
                 <div className="space-y-1">
-                  <Label className="text-xs font-bold flex items-center gap-2">Profile Picture Requirement</Label>
-                  <p className="text-[10px] text-muted-foreground leading-tight">Enable mandatory profile photo uploads</p>
+                  <Label className="text-xs font-bold flex items-center gap-2">Require a profile photo</Label>
+                  <p className="text-[10px] text-muted-foreground leading-tight">Optional setting; attendees can otherwise check in without a photo.</p>
                 </div>
                 <Switch checked={requireProfilePicture} onCheckedChange={setRequireProfilePicture} className="scale-90" />
               </div>
@@ -771,7 +666,6 @@ export default function HostDashboard() {
                     </div>
                   </div>
                 ))}
-                {useBiometrics && <div className="flex items-center gap-3 bg-accent/5 p-3 rounded-lg border border-accent/20"><div className="bg-background p-2 rounded border text-[10px] font-mono uppercase font-bold text-accent">Biometric</div><span className="flex-1 font-medium italic">Face ID Verification (Auto-added)</span></div>}
               </div>
               <div className="flex gap-2">
                 <Input placeholder="Extra field (e.g. Organization)..." value={newFieldLabel} onChange={(e) => setNewFieldLabel(e.target.value)} />
@@ -783,7 +677,8 @@ export default function HostDashboard() {
                 <Button onClick={addField} size="icon" variant="secondary"><Plus className="w-4 h-4" /></Button>
               </div>
             </div>
-            <Button className="w-full mt-6 h-14 text-lg font-black shadow-xl shadow-primary/20" size="lg" onClick={handleStart}><Play className="w-5 h-5 mr-2" /> Start Session</Button>
+            <Button className="w-full mt-6 h-14 text-lg font-black shadow-xl shadow-primary/20" size="lg" onClick={handleStart} disabled={isStarting || !hostName.trim()}>{isStarting ? <Loader2 className="mr-2 h-5 w-5 animate-spin" /> : <Play className="mr-2 h-5 w-5" />}{isStarting ? "Creating session…" : "Start check-in"}</Button>
+            {hostLoadError && <p role="alert" className="mt-3 rounded-lg border border-destructive/30 bg-destructive/5 p-3 text-sm text-destructive">{hostLoadError}</p>}
           </div>
         </Card>
         
@@ -813,21 +708,7 @@ export default function HostDashboard() {
                   <div 
                     key={historySession.id} 
                     className="flex items-center justify-between p-4 rounded-lg border bg-background/50 hover:bg-background transition-colors cursor-pointer"
-                    onClick={() => {
-                      // Load historical session data
-                      console.log('Load session:', historySession.id);
-                      if (historySession.id) {
-                        apiGet(`/api/sessions/${historySession.id}`)
-                          .then(data => {
-                            console.log('Loaded historical session:', data);
-                            // You could load this session data into the current state
-                            // For now, just log it
-                          })
-                          .catch(err => {
-                            console.error('Failed to load historical session:', err);
-                          });
-                      }
-                    }}
+                    onClick={() => setLocation("/sessions")}
                   >
                     <div className="flex items-center gap-3">
                       <div className={`w-3 h-3 rounded-full ${
@@ -837,15 +718,13 @@ export default function HostDashboard() {
                         <h4 className="font-medium">{historySession.hostName || historySession.title || 'Untitled Session'}</h4>
                         <p className="text-sm text-muted-foreground">
                           {new Date(historySession.createdAt || historySession.created_at || historySession.timestamp).toLocaleDateString()} • 
-                          {historySession.status === 'active' ? ' Active' : ' Ended'}
+                          {historySession.status === 'active' ? ' Active' : historySession.status === 'paused' ? ' Paused' : ' Completed'}
                         </p>
                       </div>
                     </div>
                     <div className="flex items-center gap-2">
-                      <Badge variant="outline" className="text-xs">
-                        {historySession.connectedClients?.length || historySession.participant_count || 0} participants
-                      </Badge>
-                      <Button size="sm" variant="ghost">
+                      <Badge variant="outline" className="text-xs capitalize">{historySession.status}</Badge>
+                      <Button size="sm" variant="ghost" aria-label="Open all sessions" onClick={(event) => { event.stopPropagation(); setLocation("/sessions"); }}>
                         <ExternalLink className="w-4 h-4" />
                       </Button>
                     </div>
@@ -859,80 +738,24 @@ export default function HostDashboard() {
     );
   }
 
-  if (selectedParticipant && analytics) {
+  if (selectedParticipant) {
     return (
-      <div className="min-h-screen bg-muted/30 flex flex-col">
-        <header className="bg-card border-b px-8 py-4 flex items-center justify-between sticky top-0 z-50">
-          <div className="flex items-center gap-4">
-            <Button variant="ghost" onClick={() => setSelectedParticipant(null)} className="gap-2"><ChevronLeft className="w-4 h-4" /> Back to Dashboard</Button>
-            <Separator orientation="vertical" className="h-8" />
-            <h1 className="font-bold">Participant Analytics: <span className="text-primary">{selectedParticipant.name}</span></h1>
-          </div>
+      <div className="min-h-[100dvh] bg-background">
+        <header className="sticky top-0 z-20 border-b bg-card/90 px-4 py-3 backdrop-blur sm:px-8">
+          <Button variant="ghost" onClick={() => setSelectedParticipant(null)} className="gap-2"><ChevronLeft className="h-4 w-4" /> Back to live roster</Button>
         </header>
-        <main className="p-8 max-w-6xl mx-auto w-full space-y-8">
-          <div className="grid md:grid-cols-3 gap-6">
-            <Card className="p-6 text-center space-y-4">
-              <div className="w-24 h-24 rounded-full bg-primary/10 mx-auto overflow-hidden border-4 border-primary/20"><img src={selectedParticipant.photo} alt={selectedParticipant.name} className="w-full h-full object-cover" /></div>
-              <div><h2 className="text-2xl font-black">{selectedParticipant.name}</h2><p className="text-muted-foreground font-mono">{selectedParticipant.participantId}</p></div>
-            </Card>
-            <Card className="p-6 md:col-span-2 grid grid-cols-2 gap-6">
-              <div className="space-y-2">
-                <Label className="text-xs uppercase font-bold text-muted-foreground">Attendance Rate</Label>
-                <div className="text-4xl font-black text-primary">{analytics.rate}%</div>
-                <Progress value={analytics.rate} className="h-2" />
-              </div>
-              <div className="space-y-2">
-                <Label className="text-xs uppercase font-bold text-muted-foreground">Verification Score</Label>
-                <div className="text-4xl font-black text-accent">{analytics.score}%</div>
-                <div className="text-[10px] font-bold text-accent uppercase tracking-widest">{Number(analytics.score) > 90 ? "High Biometric Reliability" : "Standard Reliability"}</div>
-              </div>
-            </Card>
-          </div>
-          <Card className="p-4 sm:p-6">
-            <div className="flex items-center justify-between mb-4">
-              <h3 className="text-xs font-black uppercase tracking-widest flex items-center gap-2"><Calendar className="w-4 h-4 text-primary" /> Activity Heatmap</h3>
-              <div className="flex items-center gap-2 bg-muted/50 p-1 rounded-lg">
-                <Button variant="ghost" size="icon" className="h-6 w-6" onClick={prevMonth}><ChevronLeft className="w-3 h-3" /></Button>
-                <div className="text-[9px] font-black uppercase tracking-widest text-muted-foreground min-w-[60px] text-center">{monthNameLabel}</div>
-                <Button variant="ghost" size="icon" className="h-6 w-6" onClick={nextMonth}><ChevronRight className="w-3 h-3" /></Button>
-              </div>
+        <main className="mx-auto max-w-3xl space-y-5 px-4 py-8 sm:px-8">
+          <div><p className="font-mono text-[10px] uppercase tracking-[.16em] text-primary">Current session / check-in record</p><h1 className="mt-2 font-display text-3xl font-extrabold">{selectedParticipant.name}</h1></div>
+          <Card className="p-5 sm:p-7">
+            <div className="grid gap-5 sm:grid-cols-2">
+              <div><Label className="text-xs uppercase text-muted-foreground">Arrival</Label><p className="mt-1 font-mono text-lg">{selectedParticipant.timestamp ? format(new Date(selectedParticipant.timestamp), "PPpp") : "Time unavailable"}</p></div>
+              <div><Label className="text-xs uppercase text-muted-foreground">Recorded status</Label><p className="mt-1 text-lg font-bold capitalize">{selectedParticipant.status || "present"}{selectedParticipant.manualOverride ? " · corrected" : ""}</p></div>
+              <div><Label className="text-xs uppercase text-muted-foreground">Check-in method</Label><p className="mt-1 text-sm">{selectedParticipant.faceVerified ? "Face matching" : "Standard check-in"}</p></div>
+              <div><Label className="text-xs uppercase text-muted-foreground">Session</Label><p className="mt-1 text-sm">{session.hostName}</p></div>
             </div>
-            <div className="grid grid-cols-7 gap-1.5">
-              {["S", "M", "T", "W", "T", "F", "S"].map((day) => <div key={day} className="text-center text-[8px] font-black text-muted-foreground pb-1">{day}</div>)}
-              {Array.from({ length: firstDayOfMonth }).map((_, i) => <div key={`pad-${i}`} className="h-8 rounded-md border border-dashed border-muted bg-muted/5 opacity-20" />)}
-              {Array.from({ length: daysInMonth }).map((_, i) => {
-                const dayNum = i + 1;
-                const isToday = dayNum === 17 && currentMonth.getMonth() === 0;
-                const dDate = new Date(currentMonth.getFullYear(), currentMonth.getMonth(), dayNum);
-                const dDayOfWeek = dDate.getDay();
-                const isSched = [1, 3, 5].includes(dDayOfWeek);
-                const isPst = dDate < new Date(2026, 0, 18);
-                const attSeed = (selectedParticipant.name.length * 7 + dayNum * 3) % 10;
-                const attnd = isSched && isPst && attSeed > 2; 
-                const mssd = isSched && isPst && !attnd;
-                let bClr = "bg-muted/5 border-muted/10 text-muted-foreground/30"; 
-                if (isSched && isPst) {
-                  if (attnd) bClr = "bg-green-500/20 text-green-600 border-green-500/30";
-                  else if (mssd) bClr = "bg-destructive/20 text-destructive border-destructive/30";
-                }
-                return (
-                  <div key={`day-${i}`} className={`h-8 rounded-md border flex flex-col items-center justify-center transition-all hover:scale-105 cursor-default relative overflow-hidden ${isToday ? 'ring-1 ring-primary ring-offset-1 ring-offset-background z-10' : ''} ${bClr} ${dDayOfWeek === 0 || dDayOfWeek === 6 ? 'opacity-40' : ''}`}>
-                    {isToday && <div className="absolute top-0.5 right-0.5 w-1 h-1 rounded-full bg-primary" />}
-                    <span className="text-[9px] font-bold">{dayNum}</span>
-                  </div>
-                );
-              })}
-            </div>
-            <div className="mt-4 flex flex-wrap items-center justify-between gap-4">
-              <div className="flex gap-3">
-                <div className="flex items-center gap-1.5 text-[8px] font-bold text-muted-foreground uppercase"><div className="w-2 h-2 rounded-sm bg-green-500/20 border border-green-500/30" /> Attended</div>
-                <div className="flex items-center gap-1.5 text-[8px] font-bold text-muted-foreground uppercase"><div className="w-2 h-2 rounded-sm bg-destructive/20 border border-destructive/30" /> Missed</div>
-                <div className="flex items-center gap-1.5 text-[8px] font-bold text-muted-foreground uppercase"><div className="w-2 h-2 rounded-sm bg-muted/10 border border-muted/20" /> Off-day</div>
-              </div>
-              <div className="text-[10px] font-black text-primary bg-primary/5 px-2 py-1 rounded border border-primary/10 uppercase">
-                Attendance: {analytics.rate}% ({analytics.attended}/{analytics.totalSched} Scheduled)
-              </div>
-            </div>
+            <Separator className="my-5" />
+            <div className="space-y-3"><h2 className="text-sm font-bold">Submitted details</h2>{Object.entries(selectedParticipant.data || {}).filter(([key]) => key !== "Full Name").length ? Object.entries(selectedParticipant.data || {}).filter(([key]) => key !== "Full Name").map(([key, value]) => <div key={key} className="flex flex-col justify-between gap-1 border-b border-border/60 py-2 text-sm sm:flex-row"><span className="text-muted-foreground">{key}</span><span className="font-medium">{String(value || "—")}</span></div>) : <p className="text-sm text-muted-foreground">No additional details were recorded for this check-in.</p>}</div>
+            <p className="mt-5 text-xs leading-5 text-muted-foreground">This view contains this session's check-in only. No expected roster or cross-session participant history is available.</p>
           </Card>
         </main>
       </div>
@@ -974,7 +797,7 @@ export default function HostDashboard() {
               {hostPhoto ? (
                 <img src={hostPhoto} className="w-full h-full object-cover" alt={session.hostName} />
               ) : (
-                <img src={`https://api.dicebear.com/7.x/identicon/svg?seed=${session.hostName}`} className="w-full h-full object-cover" alt={session.hostName} />
+                <span aria-hidden="true" className="font-bold text-primary">{session.hostName.split(/\s+/).map((part: string) => part[0]).slice(0, 2).join("").toUpperCase()}</span>
               )}
             </div>
           </div>
@@ -1021,16 +844,16 @@ export default function HostDashboard() {
             <div className="grid md:grid-cols-3 gap-6">
               <Card className="p-6 border-l-4 border-l-primary shadow-lg bg-gradient-to-br from-card to-primary/5 flex flex-col justify-center">
                 <div className="flex justify-between items-start mb-4">
-                  <h3 className="text-xs font-bold text-muted-foreground uppercase tracking-widest flex items-center gap-2"><ScanFace className="w-4 h-4" /> Tunnel Status</h3>
+                  <h3 className="text-xs font-bold text-muted-foreground uppercase tracking-widest flex items-center gap-2"><Clock className="w-4 h-4" /> Session rules</h3>
                   <div className="flex items-center gap-1.5 px-2 py-0.5 rounded bg-green-500/10 text-green-500 text-[10px] font-bold border border-green-500/20"><div className="w-1.5 h-1.5 rounded-full bg-green-500 animate-pulse" />ACTIVE</div>
                 </div>
-                <div className="text-[10px] font-mono text-muted-foreground leading-tight bg-background/50 p-2 rounded">SESSION ID: {session.id.toUpperCase()}<br/>VERIFICATION: {useBiometrics ? "BIOMETRIC" : "MANUAL"}<br/>LATE WINDOW: {lateThreshold} MINS</div>
+                <div className="text-[10px] font-mono text-muted-foreground leading-tight bg-background/50 p-2 rounded">SESSION ID: {session.id}<br/>CHECK-IN: STANDARD FORM<br/>LATE WINDOW: {session.lateThreshold ?? lateThreshold} MINS</div>
               </Card>
               <div className="md:col-span-2 grid grid-cols-2 sm:grid-cols-4 gap-4">
                 {[
-                  { label: "Attendance", value: `${presentCount}/${totalEnrolled}`, icon: Users, color: "text-primary", tab: "live" },
-                  { label: "Biometric Success", value: `${biometricSuccess.toFixed(1)}%`, icon: ShieldCheck, color: "text-accent", onClick: () => setShowBiometricBreakdown(true) },
-                  { label: "Late Arrivals", value: submissions.filter(s => s.status === "late").length, icon: Clock, color: "text-orange-500", onClick: () => setShowLateBreakdown(true) },
+                  { label: "Recorded check-ins", value: presentCount, icon: Users, color: "text-primary", tab: "live" },
+                  { label: "Face-matched", value: submissions.filter(s => s.faceVerified).length, icon: ShieldCheck, color: "text-accent", onClick: () => setShowBiometricBreakdown(true) },
+                  { label: "Late arrivals", value: submissions.filter(s => s.status === "late").length, icon: Clock, color: "text-orange-500", onClick: () => setShowLateBreakdown(true) },
                 ].map((stat, i) => (
                   <Card key={i} className="p-4 flex flex-col justify-center gap-2 border-none shadow-sm bg-card/50 hover:bg-primary/5 cursor-pointer transition-all" onClick={() => {
                     if (stat.tab) setActiveTab(stat.tab);
@@ -1044,7 +867,7 @@ export default function HostDashboard() {
             </div>
             <Card className="p-4 sm:p-8 border-none shadow-xl">
               <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between mb-8 gap-4">
-                <div><h3 className="text-xl font-black">Master Registry</h3><p className="text-sm text-muted-foreground">Enrolled participants database.</p></div>
+                <div><h3 className="text-xl font-black">Recorded check-ins</h3><p className="text-sm text-muted-foreground">Only submitted attendance records are listed; there is no expected roster or absent count.</p></div>
                 <div className="flex items-center gap-2 w-full sm:w-auto">
                   <Select onValueChange={(v) => v === 'excel' ? exportToExcel() : exportToWord()}>
                     <SelectTrigger className="h-9 w-[160px] bg-background text-xs px-3">
@@ -1066,52 +889,33 @@ export default function HostDashboard() {
                       </SelectItem>
                     </SelectContent>
                   </Select>
-                  <Input placeholder="Search..." className="w-full sm:w-64 h-9" />
+                  <Input placeholder="Find a name..." aria-label="Search check-ins" value={searchTerm} onChange={e => setSearchTerm(e.target.value)} className="w-full sm:w-64 h-9" />
                 </div>
               </div>
               <div className="overflow-x-auto border rounded-xl">
                 <table className="w-full text-left border-collapse">
-                  <thead className="bg-muted/50 border-b"><tr>{session.formSchema.map((field: FormField) => <th key={field.id} className="p-4 text-[10px] font-black uppercase text-muted-foreground">{field.label}</th>)}</tr></thead>
+                  <thead className="bg-muted/50 border-b"><tr><th className="p-4 text-[10px] font-black uppercase text-muted-foreground">Name</th>{session.formSchema.filter((field: FormField) => field.type !== "face_id" && field.label !== "Full Name").map((field: FormField) => <th key={field.id} className="p-4 text-[10px] font-black uppercase text-muted-foreground">{field.label}</th>)}<th className="p-4 text-[10px] font-black uppercase text-muted-foreground">Arrival</th><th className="p-4 text-[10px] font-black uppercase text-muted-foreground">Status</th></tr></thead>
                   <tbody className="divide-y divide-foreground/5">
-                    {masterRegistry.map((student: any) => (
-                      <tr key={student.id} className="hover:bg-muted/30 transition-colors">
-                        {session.formSchema.map((field: FormField) => {
-                          if (field.type === "face_id") {
-                            return (
-                              <td key={field.id} className="p-4 text-xs">
-                                {student.biometricType === "face" ? (
-                                  <div className="flex items-center gap-1.5 text-accent font-bold">
-                                    <ScanFace className="w-3.5 h-3.5" /> Face ID
-                                  </div>
-                                ) : student.biometricType === "fingerprint" ? (
-                                  <div className="flex items-center gap-1.5 text-primary font-bold">
-                                    <Fingerprint className="w-3.5 h-3.5" /> Fingerprint
-                                  </div>
-                                ) : (
-                                  <span className="text-muted-foreground italic">No Biometric</span>
-                                )}
-                              </td>
-                            );
-                          }
-                          return (
-                            <td key={field.id} className="p-4 text-xs">
-                              {student.data?.[field.label] || student[field.id] || "—"}
-                            </td>
-                          );
-                        })}
+                    {submissions.filter((record: any) => !searchTerm || record.clientName?.toLowerCase().includes(searchTerm.toLowerCase())).map((record: any) => (
+                      <tr key={record.id} className="hover:bg-muted/30 transition-colors">
+                        <td className="p-4 text-xs font-bold">{record.clientName}</td>
+                        {session.formSchema.filter((field: FormField) => field.type !== "face_id" && field.label !== "Full Name").map((field: FormField) => <td key={field.id} className="p-4 text-xs">{record.data?.[field.label] || "—"}</td>)}
+                        <td className="p-4 font-mono text-[10px]">{format(new Date(record.timestamp), "h:mm a")}</td>
+                        <td className="p-4 text-xs capitalize">{record.status || "present"}{record.manualOverride ? " · corrected" : ""}</td>
                       </tr>
                     ))}
+                    {submissions.length === 0 && <tr><td colSpan={session.formSchema.length + 3} className="p-10 text-center text-sm text-muted-foreground">No check-ins have been recorded yet.</td></tr>}
                   </tbody>
                 </table>
               </div>
             </Card>
             <div className="grid md:grid-cols-2 gap-8">
-              <Card className="p-8"><h3 className="font-black text-sm uppercase mb-6 flex items-center gap-2"><PieChart className="w-4 h-4 text-primary" /> Verification Mix</h3><div className="space-y-6"><div className="flex justify-between items-center"><span className="text-sm font-bold">Biometric</span><span className="text-sm font-bold text-accent">{biometricSuccess.toFixed(1)}%</span></div><Progress value={biometricSuccess} className="h-2" /><div className="flex justify-between items-center"><span className="text-sm font-bold">Manual</span><span className="text-sm font-bold text-muted-foreground">{(100-biometricSuccess).toFixed(1)}%</span></div><Progress value={100-biometricSuccess} className="h-2" /></div></Card>
-              <Card className="p-8 bg-primary text-primary-foreground relative overflow-hidden"><div className="relative z-10"><h3 className="font-black text-sm uppercase mb-6 opacity-80">Engagement Index</h3><div className="text-6xl font-black mb-2">{sessionHealth}</div><p className="text-sm opacity-80">{healthDescription}</p></div><Target className="absolute -right-8 -bottom-8 w-48 h-48 opacity-10 rotate-12" /></Card>
+              <Card className="p-8"><h3 className="font-black text-sm uppercase mb-6 flex items-center gap-2"><PieChart className="w-4 h-4 text-primary" /> Check-in methods</h3><div className="space-y-4"><div className="flex justify-between items-center"><span className="text-sm font-bold">Standard check-in</span><span className="text-sm font-mono">{submissions.filter(s => !s.faceVerified).length}</span></div><div className="flex justify-between items-center"><span className="text-sm font-bold">Face matching</span><span className="text-sm font-mono">{submissions.filter(s => s.faceVerified).length}</span></div><p className="text-xs leading-5 text-muted-foreground">Counts include recorded submissions only. Face matching is optional and is never required to check in.</p></div></Card>
+              <Card className="p-8 bg-primary text-primary-foreground relative overflow-hidden"><div className="relative z-10"><h3 className="font-black text-sm uppercase mb-6 opacity-80">Attendance rules</h3><div className="font-display text-3xl font-extrabold mb-2">{session.lateThreshold ?? lateThreshold} min grace</div><p className="text-sm opacity-80">Arrivals after the session start plus this grace period are marked late. The API does not provide an expected roster, so this view does not calculate absence or attendance rate.</p></div></Card>
             </div>
           </TabsContent>
           <TabsContent value="live" className="grid lg:grid-cols-12 gap-6">
-            <div className="lg:col-span-12"><Card className="border-none shadow-xl overflow-hidden bg-card/80 backdrop-blur-md"><div className="p-4 border-b bg-muted/30 flex items-center justify-between"><h3 className="text-sm font-black uppercase flex items-center gap-2"><Activity className="w-4 h-4 text-primary" /> Live Feed</h3><span className="px-2 py-1 rounded-md bg-primary/10 text-primary text-[10px] font-black uppercase">Active</span></div><div className="overflow-x-auto"><table className="w-full text-left border-collapse">                  <thead className="bg-muted/50 border-b">
+            <div className="lg:col-span-12"><Card className="border-none shadow-xl overflow-hidden bg-card/80 backdrop-blur-md"><div className="p-4 border-b bg-muted/30 flex items-center justify-between"><h3 className="text-sm font-black uppercase flex items-center gap-2"><Activity className="w-4 h-4 text-primary" /> Live roster <span className="rounded-full bg-secondary px-2 py-0.5 font-mono text-[10px]">{submissions.length}</span></h3><span className={cn("px-2 py-1 rounded-md text-[10px] font-black uppercase", session.status === "paused" ? "bg-accent/20 text-foreground" : "bg-primary/10 text-primary")}>{session.status}</span></div><div className="overflow-x-auto"><table className="w-full text-left border-collapse">                  <thead className="bg-muted/50 border-b">
                     <tr>
                       <th className="p-4 text-[10px] font-black uppercase text-muted-foreground">Participant</th>
                       {session.formSchema.map((field: FormField) => (
@@ -1123,19 +927,15 @@ export default function HostDashboard() {
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-foreground/5">
-                    {submissions.map((sub) => {
-                      const participantPhoto = masterRegistry.find((r: any) => r.name === sub.clientName)?.photo;
-                      return (
+                    {submissions.map((sub) => (
                         <tr key={sub.id} className="hover:bg-muted/30 transition-colors group">
                           <td className="p-4">
                             <div className="flex items-center gap-3">
-                              <div className="w-8 h-8 rounded-lg overflow-hidden border border-primary/10 shadow-sm shrink-0">
+                              <div className="grid h-8 w-8 shrink-0 place-items-center overflow-hidden rounded-lg border border-primary/10 bg-primary/10 text-[10px] font-bold text-primary">
                                 {sub.photo ? (
                                   <img src={sub.photo} className="w-full h-full object-cover" alt={sub.clientName} />
-                                ) : participantPhoto ? (
-                                  <img src={participantPhoto} className="w-full h-full object-cover" alt={sub.clientName} />
                                 ) : (
-                                  <img src={`https://api.dicebear.com/7.x/avataaars/svg?seed=${sub.clientName}`} className="w-full h-full object-cover" alt={sub.clientName} />
+                                  <span aria-hidden="true">{sub.clientName?.split(/\s+/).map((part: string) => part[0]).slice(0, 2).join("").toUpperCase()}</span>
                                 )}
                               </div>
                               <span className="text-xs font-black">{sub.clientName}</span>
@@ -1144,26 +944,23 @@ export default function HostDashboard() {
                           {session.formSchema.map((field: FormField) => (
                             field.label !== "Full Name" && field.type !== "face_id" && <td key={field.id} className="p-4 font-mono text-[10px]">{sub.data[field.label] || "—"}</td>
                           ))}
-                          <td className="p-4 text-[10px]">{format(sub.timestamp, "h:mm a")}</td>
+                          <td className="p-4 font-mono text-[10px]">{format(new Date(sub.timestamp), "h:mm a")}</td>
                           <td className="p-4">
                             <div className="flex gap-1">
-                              {sub.faceVerified ? <span className="px-1.5 py-0.5 rounded-full bg-accent/10 text-accent text-[8px] font-black border border-accent/20">BIO</span> : <span className="px-1.5 py-0.5 rounded-full bg-orange-500/10 text-orange-500 text-[8px] font-black border border-orange-500/20">MANUAL</span>}
+                              {sub.faceVerified ? <span className="px-1.5 py-0.5 rounded-full bg-accent/10 text-accent text-[8px] font-black border border-accent/20">FACE MATCHED</span> : <span className="px-1.5 py-0.5 rounded-full bg-primary/10 text-primary text-[8px] font-black border border-primary/20">STANDARD</span>}
                               {sub.status === "late" && <span className="px-1.5 py-0.5 rounded-full bg-destructive/10 text-destructive text-[8px] font-black border border-destructive/20">LATE</span>}
+                              {sub.manualOverride && <span className="px-1.5 py-0.5 rounded-full bg-accent/15 text-foreground text-[8px] font-black">CORRECTED</span>}
                             </div>
                           </td>
                           <td className="p-4">
-                            <Button 
-                              variant="ghost" 
-                              size="sm" 
-                              onClick={() => setSelectedParticipant(masterRegistry.find((r:any) => r.name === sub.clientName) || { name: sub.clientName, photo: participantPhoto || `https://api.dicebear.com/7.x/avataaars/svg?seed=${sub.clientName}`, participantId: sub.data["ID Number"] })} 
-                              className="h-7 w-7 p-0 opacity-0 group-hover:opacity-100"
-                            >
-                              <ChevronRight className="w-4 h-4" />
-                            </Button>
+                            <div className="flex items-center gap-1">
+                              {sub.status === "late" && <Button variant="outline" size="sm" onClick={() => handleManualOverride(sub.id)} className="h-8 px-2 text-[10px]">Mark on time</Button>}
+                              <Button variant="ghost" size="sm" aria-label={`View ${sub.clientName} check-in`} onClick={() => setSelectedParticipant({ ...sub, name: sub.clientName })} className="h-8 px-2"><ChevronRight className="h-4 w-4" /></Button>
+                            </div>
                           </td>
                         </tr>
-                      );
-                    })}
+                    ))}
+                    {submissions.length === 0 && <tr><td colSpan={session.formSchema.filter((field: FormField) => field.label !== "Full Name" && field.type !== "face_id").length + 4} className="p-12 text-center"><div className="mx-auto mb-3 grid h-11 w-11 place-items-center rounded-xl bg-secondary text-primary"><Users className="h-5 w-5" /></div><p className="font-bold">No one has checked in yet</p><p className="mt-1 text-xs text-muted-foreground">Share the session link or QR code to begin the roster.</p><Button variant="outline" size="sm" className="mt-4" onClick={() => setShowShareModal(true)}><Share2 className="mr-2 h-4 w-4" />Share check-in</Button></td></tr>}
                   </tbody></table></div></Card></div>
           </TabsContent>
         </Tabs>

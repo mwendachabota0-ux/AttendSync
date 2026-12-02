@@ -1,4 +1,4 @@
-import { useState, useRef, useEffect } from "react";
+import { useState, useRef, useEffect, useCallback } from "react";
 import { apiRequest } from "@/lib/queryClient";
 import { useSessionDiscovery } from "@/hooks/use-session-discovery";
 import { useWebSocket } from "@/hooks/use-websocket";
@@ -34,7 +34,8 @@ import {
   ChevronRight,
   Calendar,
   Clock,
-  Camera
+  Camera,
+  BookOpenCheck
 } from "lucide-react";
 import { QRCodeSVG } from "qrcode.react";
 import { cn } from "@/lib/utils";
@@ -60,11 +61,13 @@ export default function ClientView() {
   const [isScanning, setIsScanning] = useState(false);
   const [isLoggedIn, setIsLoggedIn] = useState(false);
   
-  const [currentMonth, setCurrentMonth] = useState(new Date());
   const [isSessionPaused, setIsSessionPaused] = useState(false);
   const { config: serverConfig } = useServerConfig();
   const [manualSessionId, setManualSessionId] = useState("");
   const [manualSessionLoading, setManualSessionLoading] = useState(false);
+  const [sessionError, setSessionError] = useState("");
+  const [isLoadingSession, setIsLoadingSession] = useState(true);
+  const [requestedSessionId] = useState(() => new URLSearchParams(window.location.search).get("session") || "");
   
   // Session state
   const [availableSession, setAvailableSession] = useState<any>(null);
@@ -78,42 +81,29 @@ export default function ClientView() {
     2000 // Scan every 2 seconds
   );
 
-  // Refresh session data from server
-  const refreshSession = async () => {
+  // Find the exact shared session when a session-specific link is opened.
+  const refreshSession = useCallback(async () => {
+    setSessionError("");
     try {
-      // Try without auth first for public session discovery
-      const response = await fetch("/api/session/active");
-      if (response.ok) {
-        const data = await response.json();
-        if (data.session) {
-          setAvailableSession(data.session);
-          setIsConnected(true);
-        } else {
-          setAvailableSession(null);
-          setIsConnected(false);
-        }
-      } else {
-        // If unauthorized, try with auth
-        const authResponse = await apiGet("/api/session/active");
-        if (authResponse.session) {
-          setAvailableSession(authResponse.session);
-          setIsConnected(true);
-        } else {
-          setAvailableSession(null);
-          setIsConnected(false);
-        }
-      }
+      const active = await apiGet("/api/session/active");
+      let found = active?.session || null;
+      if (requestedSessionId && found?.id !== requestedSessionId) found = null;
+      setAvailableSession(found);
+      setIsConnected(!!found);
+      if (requestedSessionId && !found) setSessionError("That session link does not match an available session. Ask the host to share the current check-in link.");
     } catch (error) {
-      console.error("Failed to refresh session:", error);
+      setSessionError(error instanceof Error ? error.message : "We couldn't find a session right now.");
       setAvailableSession(null);
       setIsConnected(false);
+    } finally {
+      setIsLoadingSession(false);
     }
-  };
+  }, [apiGet, requestedSessionId]);
 
   // Initial session fetch
   useEffect(() => {
     refreshSession();
-  }, []);
+  }, [refreshSession]);
 
 
   // Setup WebSocket for real-time updates
@@ -158,34 +148,12 @@ export default function ClientView() {
     }
   }, [availableSession?.status]);
 
-  const getAnalytics = (name: string) => {
-    return { 
-      rate: 0, 
-      score: "0",
-      attended: 0, 
-      totalSched: 0 
-    };
-  };
-
-  const analytics = getAnalytics(userName);
-
-  const monthNameLabel = format(currentMonth, "MMM yyyy");
-  const daysInMonth = new Date(currentMonth.getFullYear(), currentMonth.getMonth() + 1, 0).getDate();
-  const firstDayOfMonth = new Date(currentMonth.getFullYear(), currentMonth.getMonth(), 1).getDay();
-  
-  const prevMonth = () => setCurrentMonth(new Date(currentMonth.getFullYear(), currentMonth.getMonth() - 1, 1));
-  const nextMonth = () => setCurrentMonth(new Date(currentMonth.getFullYear(), currentMonth.getMonth() + 1, 1));
-
   const {
     register,
     handleSubmit,
     reset,
     formState: { errors },
   } = useForm();
-
-  const isBiometricMode = availableSession?.formSchema.some(
-    (f: any) => f.type === "face_id",
-  );
 
   const [formData, setFormData] = useState<Record<string, any>>({});
 
@@ -194,7 +162,6 @@ export default function ClientView() {
   const [showFaceCapture, setShowFaceCapture] = useState(false);
   const [showFaceVerify, setShowFaceVerify] = useState(false);
   const [pendingReturningData, setPendingReturningData] = useState<any>(null);
-  const [isEditing, setIsEditing] = useState(false);
   
   // Returning participant flow states
   const [foundReturningUser, setFoundReturningUser] = useState<any>(null);
@@ -241,8 +208,8 @@ export default function ClientView() {
   useEffect(() => {
     if (isConnected && availableSession?.id) {
       // Load submissions
-      apiGet(`/api/checkins/${availableSession.id}`)
-        .then(setNetworkSubmissions)
+      apiGet(`/api/submissions/list?sessionId=${encodeURIComponent(availableSession.id)}`)
+        .then((rows: any) => setNetworkSubmissions(Array.isArray(rows) ? rows : []))
         .catch(console.error);
     }
   }, [isConnected, availableSession?.id]);
@@ -259,19 +226,20 @@ export default function ClientView() {
       
       // Submit the form data with face verification
       const response = await apiPost("/api/checkins", {
-        userId: clientId,
         sessionId: availableSession.id,
+        clientId,
         clientName: nameToUse,
         timestamp: Date.now(),
         data: formData,
         faceVerified: true
       });
+      if (response?.id) setNetworkSubmissions(current => [response, ...current.filter(item => item.id !== response.id)]);
       
       // Create submission data for UI display
       const displayData = {
         name: nameToUse,
         participantId: response.participantId || `FACE-${Date.now().toString(36).slice(-6).toUpperCase()}`,
-        userId: clientId,
+        clientId,
         formData: formData,
         photo: profilePhoto || "",
         timestamp: new Date().toISOString(),
@@ -313,9 +281,9 @@ export default function ClientView() {
 
   const submitData = async (data: any, name?: string, faceVerified?: boolean, photo?: string) => {
     try {
-      await apiPost("/api/checkins", {
-        userId: clientId,
+      const response = await apiPost("/api/checkins", {
         sessionId: availableSession.id,
+        clientId,
         clientName: name || data["Full Name"] || userName || "Guest",
         timestamp: Date.now(),
         data: data,
@@ -331,28 +299,17 @@ export default function ClientView() {
         timestamp: Date.now(),
         faceVerified: faceVerified || false,
         photo: photo || "",
-        userId: clientId
+        clientId
       });
+      return response;
     } catch (err) {
       console.error("Submission error:", err);
       alert(`Submission failed: ${err instanceof Error ? err.message : "Unknown error"}`);
+      return null;
     }
   };
 
   const onSubmit = async (data: FieldValues) => {
-    // If editing existing submission with biometric mode, require face verification first
-    if (isEditing && isBiometricMode && submissionData) {
-      setFormData(data);
-      setPendingReturningData({
-        formData: data,
-        name: data["Full Name"] || userName,
-        userId: submissionData.userId,
-        participantId: submissionData.participantId
-      });
-      setShowFaceVerify(true);
-      return;
-    }
-
     // Check for unique fields uniqueness across all registered participants
     // Fetch from server API
     let masterRegistry: any[] = [];
@@ -369,9 +326,9 @@ export default function ClientView() {
     const fullName = data["Full Name"];
     if (fullName) {
       const isDuplicateName = masterRegistry.some((p: any) => {
-        const isSameAsCurrent = submissionData && String(p.formData?.["Full Name"]).toLowerCase() === String(submissionData["Full Name"]).toLowerCase();
+        const isSameAsCurrent = submissionData && String(p.data?.["Full Name"]).toLowerCase() === String(submissionData["Full Name"]).toLowerCase();
         if (isSameAsCurrent) return false;
-        return p.formData && String(p.formData["Full Name"]).toLowerCase() === String(fullName).toLowerCase();
+        return p.data && String(p.data["Full Name"]).toLowerCase() === String(fullName).toLowerCase();
       });
 
       if (isDuplicateName) {
@@ -385,10 +342,10 @@ export default function ClientView() {
       const value = data[field.label];
       // When editing (submissionData exists), skip duplicate check if the value is the same as before
       const isDuplicate = masterRegistry.some((p: any) => {
-        const isSameAsCurrent = submissionData && String(p.formData?.[field.label]).toLowerCase() === String(submissionData[field.label]).toLowerCase();
+        const isSameAsCurrent = submissionData && String(p.data?.[field.label]).toLowerCase() === String(submissionData[field.label]).toLowerCase();
         if (isSameAsCurrent) return false;
         
-        return p.formData && String(p.formData[field.label]).toLowerCase() === String(value).toLowerCase();
+        return p.data && String(p.data[field.label]).toLowerCase() === String(value).toLowerCase();
       });
 
       if (isDuplicate) {
@@ -398,7 +355,6 @@ export default function ClientView() {
     }
 
     setFormData(data);
-    setIsEditing(false);
     
     // STEP 1: If host requires profile picture, show upload step first
     // Profile picture is a single photo used for display/identification
@@ -407,42 +363,19 @@ export default function ClientView() {
       return;
     }
 
-    // STEP 2: Show face capture if biometrics are required (regardless of user type)
-    // Face enrollment captures 3-5 photos for biometric face recognition (different from profile picture)
-    if (isBiometricMode) {
-      setShowFaceCapture(true);
-      return;
-    }
-
-    if (userType === "new") {
-      // Show face capture for new users (if not already required above)
-      setShowFaceCapture(true);
-      return;
-    } else {
-      // Non-biometric or returning without face scan
-      const timestamp = Date.now().toString(36);
-      const randomPart = Math.random().toString(36).substring(2, 7).toUpperCase();
-      const generatedCode = `AS-${timestamp.slice(-4).toUpperCase()}-${randomPart}`;
-      
-      submitData(data, data["Full Name"] || userName || "Guest", false, profilePhoto || undefined);
-      // Broadcast submission to host
-      wsSend("submission", {
-        clientName: data["Full Name"] || userName || "Guest",
-        timestamp: Date.now(),
-        faceVerified: false,
-        photo: profilePhoto || "",
-        userId: clientId,
-        participantId: generatedCode
-      });
+    const name = String(data["Full Name"] || userName || "Guest");
+    const response = await submitData(data, name, false, profilePhoto || undefined);
+    if (response) {
       const displayData = {
-        name: data["Full Name"] || userName || "Guest",
-        participantId: generatedCode,
-        timestamp: new Date().toISOString(),
-        photo: profilePhoto || "",
-        ...data
+        ...data,
+        name,
+        timestamp: response.timestamp || new Date().toISOString(),
+        status: response.status || "present",
+        faceVerified: false,
+        id: response.id,
       };
       setSubmissionData(displayData);
-      setSubmitted(true);
+      setUserName(name);
       reset();
     }
   };
@@ -761,9 +694,20 @@ export default function ClientView() {
     setActiveTab("form");
   };
 
-  const handleJoinDiscoveredSession = (sessionId: string) => {
-    // Join the selected session by redirecting with session ID
-    window.location.href = `/client?session=${sessionId}`;
+  const handleJoinDiscoveredSession = async (sessionId: string) => {
+    setManualSessionLoading(true);
+    try {
+      const data = await apiGet("/api/session/active");
+      if (data?.session?.id !== sessionId) throw new Error("That session is no longer active. Ask the host for an updated link.");
+      setAvailableSession(data.session);
+      setIsConnected(true);
+      setSessionError("");
+      setLocation(`/client?session=${encodeURIComponent(sessionId)}`);
+    } catch (error) {
+      setSessionError(error instanceof Error ? error.message : "This session could not be opened.");
+    } finally {
+      setManualSessionLoading(false);
+    }
   };
 
   const handleManualSessionLookup = async () => {
@@ -773,17 +717,17 @@ export default function ClientView() {
     try {
       const data = await apiGet("/api/session/active");
       
-      if (data.session && data.session.id === manualSessionId && (data.session.status === "active" || data.session.status === "paused")) {
-        // Session found and ID matches!
-        // Redirect to the correct URL with this session ID
-        window.location.href = `/client?session=${manualSessionId}`;
+      if (data.session && data.session.id === manualSessionId.trim() && (data.session.status === "active" || data.session.status === "paused")) {
+        setAvailableSession(data.session);
+        setIsConnected(true);
+        setSessionError("");
+        setLocation(`/client?session=${encodeURIComponent(manualSessionId.trim())}`);
       } else {
-        // Session not found or ID doesn't match
-        alert("Session not found. Please check the session ID and try again.");
+        setSessionError("No active session matches that ID. Check the code or ask the host to share the current link.");
       }
     } catch (err) {
       console.error("Error looking up session:", err);
-      alert("Failed to look up session. Please try again.");
+      setSessionError(err instanceof Error ? err.message : "Could not look up that session.");
     } finally {
       setManualSessionLoading(false);
     }
@@ -815,12 +759,12 @@ export default function ClientView() {
                     <Clock className="w-8 h-8 text-yellow-600" />
                   </div>
                   <div className="space-y-3">
-                    <h3 className="text-2xl font-bold text-yellow-700">Session Paused</h3>
+                    <h3 className="text-2xl font-bold text-yellow-700">Check-in paused</h3>
                     <p className="text-base text-foreground leading-relaxed">
-                      The host has paused the session. Please wait for the host to resume before you can continue.
+                      The host has paused check-in. Please wait for the host to resume before continuing.
                     </p>
                     <p className="text-sm text-muted-foreground italic pt-2">
-                      All activities have been temporarily frozen.
+                      Your information has not been submitted.
                     </p>
                   </div>
                   <div className="pt-4">
@@ -882,8 +826,9 @@ export default function ClientView() {
                       <Label className="text-[10px] font-black uppercase tracking-widest opacity-50">Quick Avatars</Label>
                       <div className="grid grid-cols-5 gap-2 max-h-48 overflow-y-auto p-2">
                         {Array.from({ length: 20 }).map((_, i) => {
-                          const avatarSeed = `avatar-${i}`;
-                          const avatarUrl = `https://api.dicebear.com/7.x/lorelei/svg?seed=${avatarSeed}&scale=80`;
+                          const color = ["#2c7469", "#be6c42", "#597d9b", "#a26471", "#677e49"][i % 5];
+                          const initials = (formData["Full Name"] || userName || "A").split(/\s+/).map((part: string) => part[0]).slice(0, 2).join("").toUpperCase();
+                          const avatarUrl = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="96" height="96" viewBox="0 0 96 96"><rect width="96" height="96" rx="24" fill="${color}"/><text x="48" y="58" text-anchor="middle" font-family="sans-serif" font-size="30" font-weight="700" fill="#fbf8ef">${initials}</text></svg>`)}`;
                           return (
                             <button
                               key={i}
@@ -896,11 +841,11 @@ export default function ClientView() {
                                   ? "border-primary shadow-lg shadow-primary/40" 
                                   : "border-primary/20 hover:border-primary/40"
                               )}
-                              title={`Avatar ${i + 1}`}
+                              title={`Initials tile ${i + 1}`}
                             >
                               <img 
                                 src={avatarUrl}
-                                alt={`Avatar ${i + 1}`}
+                                alt={`Initials tile ${i + 1}`}
                                 className="w-full h-full object-cover"
                               />
                             </button>
@@ -987,9 +932,7 @@ export default function ClientView() {
                   <div className="mb-6 space-y-2">
                     <h3 className="text-3xl font-black tracking-tighter">Face Verification</h3>
                     <p className="text-muted-foreground font-medium">
-                      {isEditing 
-                        ? "Verify your identity to save your changes" 
-                        : "Verify your identity to complete check-in"}
+                      {"This existing face-matching flow is optional; standard check-in remains available."}
                     </p>
                   </div>
 
@@ -1025,8 +968,8 @@ export default function ClientView() {
                       {availableSession.hostName}
                     </span>
                   </h2>
-                  <p className="text-muted-foreground font-medium">
-                    Please select your registration status to continue.
+                    <p className="text-muted-foreground font-medium">
+                    Confirm the session, then check in with the requested details.
                   </p>
                 </div>
                 <div className="grid gap-4">
@@ -1039,18 +982,18 @@ export default function ClientView() {
                     variant="outline"
                   >
                     <UserPlus className="w-6 h-6 text-primary" />
-                    New Participant
+                    Continue to check-in
                   </Button>
                   <Button
                     onClick={() => {
-                      setUserType("returning");
-                      setIsReturning(true);
+                      setUserType("new");
+                      setIsReturning(false);
                     }}
                     className="h-24 text-lg font-black rounded-3xl border-2 border-accent/20 bg-card hover:bg-accent/5 text-foreground flex flex-col items-center justify-center gap-1 transition-all hover:scale-[1.02] shadow-xl"
                     variant="outline"
                   >
                     <UsersIcon className="w-6 h-6 text-accent" />
-                    Returning Participant
+                    Check in again
                   </Button>
                 </div>
               </div>
@@ -1100,7 +1043,7 @@ export default function ClientView() {
                     {submissionData?.photo ? (
                       <img src={submissionData?.photo} className="w-full h-full object-cover" alt={userName || submissionData?.name} />
                     ) : (
-                      <img src={`https://api.dicebear.com/7.x/avataaars/svg?seed=${userName || submissionData?.name}`} className="w-full h-full object-cover" alt={userName || submissionData?.name} />
+                      <span aria-hidden="true" className="font-bold text-primary">{(userName || submissionData?.name || "A").split(/\s+/).map((part: string) => part[0]).slice(0, 2).join("").toUpperCase()}</span>
                     )}
                   </div>
                 </div>
@@ -1340,10 +1283,10 @@ export default function ClientView() {
                       <div className="relative z-10 space-y-8">
                         <div>
                           <h3 className="text-sm font-black text-foreground uppercase tracking-widest mb-1">
-                            New Registration
+                            Session check-in
                           </h3>
                           <p className="text-xs text-muted-foreground">
-                            Complete the fields below to join the session.
+                            Use the details requested for this session. No face matching is required.
                           </p>
                         </div>
 
@@ -1373,7 +1316,7 @@ export default function ClientView() {
                           )}
 
                           {availableSession.formSchema
-                            .filter((field: any) => field.label !== "Identity Verification")
+                            .filter((field: any) => field.type !== "face_id")
                             .map((field: any) => (
                               <div key={field.label} className="space-y-2">
                                 <Label className="text-[10px] font-black uppercase tracking-widest opacity-50 ml-1">
@@ -1403,7 +1346,7 @@ export default function ClientView() {
                             disabled={isSessionPaused}
                             className="w-full h-14 rounded-2xl font-black uppercase tracking-widest text-lg shadow-xl shadow-primary/20 mt-4 group disabled:opacity-50"
                           >
-                            {isEditing ? "Save Edits" : "Continue"}
+                            Record check-in
                             <ArrowRight className="ml-2 w-5 h-5 group-hover:translate-x-1 transition-transform" />
                           </Button>
                         </form>
@@ -1422,30 +1365,17 @@ export default function ClientView() {
                         <div className="flex items-center justify-between pb-6 mb-2 border-b">
                           <div className="space-y-1">
                             <div className="flex items-center gap-2">
-                              <h2 className="text-4xl font-black tracking-tighter text-left">Check-in Verified</h2>
+                              <h2 className="text-4xl font-black tracking-tighter text-left">Check-in recorded</h2>
                               <CheckCircle className="w-5 h-5 text-primary opacity-20 shrink-0 mt-1" />
                             </div>
-                            <p className="text-muted-foreground font-medium text-left">Your attendance has been recorded successfully.</p>
+                            <p className="text-muted-foreground font-medium text-left">{submissionData.status === "late" ? "Your arrival is recorded as late." : "Your arrival is recorded for this session."}</p>
                           </div>
-                          <Button
-                            variant="outline"
-                            size="sm"
-                            onClick={() => {
-                              reset(submissionData);
-                              setSubmitted(false);
-                              setUserType("new");
-                              setIsEditing(true);
-                            }}
-                            className="rounded-xl border-primary/20 hover:bg-primary/5 font-bold gap-2 shrink-0"
-                          >
-                            <UserPlus className="w-4 h-4" /> Edit Info
-                          </Button>
                         </div>
                         <div className="bg-background/50 backdrop-blur-md rounded-[2.5rem] p-8 border border-white/10 space-y-6 text-left">
                           {submissionData && (
                             <>
                               {Object.entries(submissionData)
-                                .filter(([key]) => !["timestamp", "biometricType", "photo", "name", "participantId", "userId", "faceVerified"].includes(key))
+                                .filter(([key]) => !["timestamp", "status", "id", "biometricType", "photo", "name", "participantId", "userId", "clientId", "faceVerified"].includes(key))
                                 .map(([key, value]) => (
                                   <div key={key} className="flex items-center justify-between pb-4 border-b border-dashed">
                                     <span className="text-[10px] font-black uppercase tracking-widest opacity-40">{key}</span>
@@ -1458,12 +1388,10 @@ export default function ClientView() {
                           )}
                           
                           <div className="flex items-center justify-between">
-                            <span className="text-[10px] font-black uppercase tracking-widest opacity-40">Verification</span>
+                            <span className="text-[10px] font-black uppercase tracking-widest opacity-40">Check-in method</span>
                             <div className="flex items-center gap-2">
-                              <ScanFace className="w-4 h-4 text-accent" />
-                              <span className="font-black uppercase text-[10px] tracking-wider text-accent">
-                                Face Secure
-                              </span>
+                              <CheckCircle className="w-4 h-4 text-primary" />
+                              <span className="font-black uppercase text-[10px] tracking-wider text-primary">Standard check-in</span>
                             </div>
                           </div>
                         </div>
@@ -1494,16 +1422,16 @@ export default function ClientView() {
                     <div className="space-y-4">
                       <div className="flex items-center justify-between px-2">
                         <h3 className="font-black text-sm uppercase tracking-widest flex items-center gap-2">
-                          <UsersIcon className="w-4 h-4 text-primary" /> Present Now
+                          <UsersIcon className="w-4 h-4 text-primary" /> Recorded check-ins
                         </h3>
                         <span className="text-[10px] font-black bg-primary/10 text-primary px-2 py-1 rounded-lg uppercase">
-                          3 Active
+                          {networkSubmissions.length} records
                         </span>
                       </div>
                       <div className="space-y-3">
                         {networkSubmissions && networkSubmissions.length > 0 ? (
                           networkSubmissions.map((sub, i) => (
-                            <div key={sub.id} className="flex items-center justify-between p-4 bg-muted/30 rounded-3xl border border-transparent hover:border-primary/20 transition-all group">
+                            <div key={sub.id} className="flex items-center justify-between p-4 bg-muted/30 rounded-2xl border border-transparent hover:border-primary/20 transition-all group">
                               <div className="flex items-center gap-4">
                                 <div className="w-12 h-12 rounded-2xl overflow-hidden border-2 border-background shadow-md bg-accent/10">
                                   {sub.photo || sub.data?.photo ? (
@@ -1522,17 +1450,17 @@ export default function ClientView() {
                                   <p className="font-black text-sm">{sub.clientName}</p>
                                   <div className="flex items-center gap-2">
                                     <p className="text-[10px] font-mono text-muted-foreground uppercase">
-                                      {sub.data["Student ID"] || sub.id.toUpperCase()}
+                                      {sub.data?.["Student ID"] || `Record ${String(sub.id).slice(0, 8)}`}
                                     </p>
                                     <span className="flex items-center gap-0.5 text-[8px] font-black bg-accent/10 text-accent px-1.5 py-0.5 rounded uppercase tracking-tighter">
-                                      <ShieldCheck className="w-2.5 h-2.5" /> {sub.faceVerified ? "Verified" : "System"}
+                                      <ShieldCheck className="w-2.5 h-2.5" /> {sub.faceVerified ? "Face-matched" : "Standard"}
                                     </span>
                                   </div>
                                 </div>
                               </div>
                               <div className="text-right">
                                 <p className="text-[8px] text-muted-foreground/60 font-black uppercase tracking-widest">Joined</p>
-                                <p className="text-[10px] text-foreground font-bold">{format(sub.timestamp, "h:mm a")}</p>
+                                <p className="text-[10px] text-foreground font-bold">{format(new Date(sub.timestamp), "h:mm a")}</p>
                               </div>
                             </div>
                           ))
@@ -1542,133 +1470,26 @@ export default function ClientView() {
                       </div>
                     </div>
 
-                    {/* Absent List (Greyed Out) */}
-                    <div className="space-y-4 pt-4 border-t border-dashed">
-                      <div className="flex items-center justify-between px-2">
-                        <h3 className="font-black text-sm uppercase tracking-widest flex items-center gap-2 opacity-50">
-                          <Clock className="w-4 h-4" /> Expected Participants
-                        </h3>
-                      </div>
-                      <div className="space-y-3 grayscale opacity-40">
-                        {/* No hardcoded absent users */}
-                      </div>
-                    </div>
+                    <p className="border-t border-dashed pt-4 text-xs leading-5 text-muted-foreground">This session does not include an expected roster. No absences or attendance rate are inferred.</p>
                   </div>
                 </Card>
               </div>
             )}
 
             {activeTab === "analytics" && (
-              <div className="space-y-6 animate-in fade-in slide-in-from-bottom-4 duration-700">
-                <div className="grid md:grid-cols-3 gap-6">
-                  <Card className="p-6 text-center space-y-4 shadow-xl border-none bg-card/50">
-                    <div className="w-24 h-24 rounded-full bg-primary/10 mx-auto overflow-hidden border-4 border-primary/20 flex items-center justify-center">
-                      {submissionData?.photo ? (
-                        <img 
-                          src={submissionData?.photo} 
-                          alt={userName} 
-                          className="w-full h-full object-cover" 
-                        />
-                      ) : (
-                        <span className="text-2xl font-black text-primary/40">{userName.charAt(0)}</span>
-                      )}
-                    </div>
-                    <div>
-                      <h2 className="text-2xl font-black">{userName}</h2>
-                      <p className="text-muted-foreground font-mono text-xs uppercase tracking-tighter">
-                        {submissionData?.["Student ID"] || "ABCAS-0FC2-K7JBG"}
-                      </p>
-                    </div>
-                  </Card>
-                  <Card className="p-6 md:col-span-2 grid grid-cols-2 gap-6 shadow-xl border-none bg-card/50">
-                    <div className="space-y-2">
-                      <Label className="text-xs uppercase font-bold text-muted-foreground">Attendance Rate</Label>
-                      <div className="text-4xl font-black text-primary">{analytics.rate}%</div>
-                      <Progress value={analytics.rate} className="h-2" />
-                    </div>
-                    <div className="space-y-2">
-                      <Label className="text-xs uppercase font-bold text-muted-foreground">Verification Score</Label>
-                      <div className="text-4xl font-black text-accent">{analytics.score}%</div>
-                      <div className="text-[10px] font-bold text-accent uppercase tracking-widest">
-                        {Number(analytics.score) > 90 ? "High Biometric Reliability" : "Standard Reliability"}
-                      </div>
-                    </div>
-                  </Card>
+              <Card className="border-none bg-card/80 p-6 shadow-xl sm:p-9">
+                <div className="mx-auto max-w-2xl text-center">
+                  <div className="mx-auto grid h-14 w-14 place-items-center rounded-2xl bg-primary/10 text-primary"><Calendar className="h-6 w-6" /></div>
+                  <h2 className="mt-5 font-display text-2xl font-extrabold">Session summary</h2>
+                  <p className="mt-2 text-sm leading-6 text-muted-foreground">{availableSession.hostName} · {format(new Date(availableSession.createdAt), "PP")}</p>
+                  <div className="mt-7 grid gap-3 text-left sm:grid-cols-3">
+                    <div className="rounded-xl border bg-background p-4"><p className="text-xs text-muted-foreground">Recorded check-ins</p><p className="mt-1 font-display text-3xl font-extrabold">{networkSubmissions.length}</p></div>
+                    <div className="rounded-xl border bg-background p-4"><p className="text-xs text-muted-foreground">Marked late</p><p className="mt-1 font-display text-3xl font-extrabold">{networkSubmissions.filter((item: any) => item.status === "late").length}</p></div>
+                    <div className="rounded-xl border bg-background p-4"><p className="text-xs text-muted-foreground">Late grace period</p><p className="mt-1 font-display text-3xl font-extrabold">{availableSession.lateThreshold ?? "—"}<span className="ml-1 text-sm font-semibold">min</span></p></div>
+                  </div>
+                  <p className="mt-6 text-left text-xs leading-5 text-muted-foreground">This is a count of records submitted to the current session only. An expected class roster and cross-session history are not available here, so no attendance rate or absent total is calculated.</p>
                 </div>
-
-                <Card className="p-4 sm:p-6 shadow-xl border-none bg-card/50">
-                  <div className="flex items-center justify-between mb-4">
-                    <h3 className="text-xs font-black uppercase tracking-widest flex items-center gap-2">
-                      <Calendar className="w-4 h-4 text-primary" /> Activity Heatmap
-                    </h3>
-                    <div className="flex items-center gap-2 bg-muted/50 p-1 rounded-lg">
-                      <Button variant="ghost" size="icon" className="h-6 w-6" onClick={prevMonth}>
-                        <ChevronLeft className="w-3 h-3" />
-                      </Button>
-                      <div className="text-[9px] font-black uppercase tracking-widest text-muted-foreground min-w-[60px] text-center">
-                        {monthNameLabel}
-                      </div>
-                      <Button variant="ghost" size="icon" className="h-6 w-6" onClick={nextMonth}>
-                        <ChevronRight className="w-3 h-3" />
-                      </Button>
-                    </div>
-                  </div>
-                  <div className="grid grid-cols-7 gap-1.5">
-                    {["S", "M", "T", "W", "T", "F", "S"].map((day, idx) => (
-                      <div key={`${day}-${idx}`} className="text-center text-[8px] font-black text-muted-foreground pb-1">{day}</div>
-                    ))}
-                    {Array.from({ length: firstDayOfMonth }).map((_, i) => (
-                      <div key={`pad-${i}`} className="h-8 rounded-md border border-dashed border-muted bg-muted/5 opacity-20" />
-                    ))}
-                    {Array.from({ length: daysInMonth }).map((_, i) => {
-                      const dayNum = i + 1;
-                      const isToday = dayNum === new Date().getDate() && currentMonth.getMonth() === new Date().getMonth();
-                      const dDate = new Date(currentMonth.getFullYear(), currentMonth.getMonth(), dayNum);
-                      const dDayOfWeek = dDate.getDay();
-                      const isSched = [1, 3, 5].includes(dDayOfWeek);
-                      const isPst = dDate < new Date();
-                      const attSeed = ((userName?.length || 5) * 7 + dayNum * 3) % 10;
-                      const attnd = isSched && isPst && attSeed > 2; 
-                      const mssd = isSched && isPst && !attnd;
-                      let bClr = "bg-muted/5 border-muted/10 text-muted-foreground/30"; 
-                      if (isSched && isPst) {
-                        if (attnd) bClr = "bg-green-500/20 text-green-600 border-green-500/30";
-                        else if (mssd) bClr = "bg-destructive/20 text-destructive border-destructive/30";
-                      }
-                      return (
-                        <div 
-                          key={`day-${i}`} 
-                          className={cn(
-                            "h-8 rounded-md border flex flex-col items-center justify-center transition-all hover:scale-105 cursor-default relative overflow-hidden",
-                            isToday && "ring-1 ring-primary ring-offset-1 ring-offset-background z-10",
-                            bClr,
-                            (dDayOfWeek === 0 || dDayOfWeek === 6) && "opacity-40"
-                          )}
-                        >
-                          {isToday && <div className="absolute top-0.5 right-0.5 w-1 h-1 rounded-full bg-primary" />}
-                          <span className="text-[9px] font-bold">{dayNum}</span>
-                        </div>
-                      );
-                    })}
-                  </div>
-                  <div className="mt-4 flex flex-wrap items-center justify-between gap-4">
-                    <div className="flex gap-3">
-                      <div className="flex items-center gap-1.5 text-[8px] font-bold text-muted-foreground uppercase">
-                        <div className="w-2 h-2 rounded-sm bg-green-500/20 border border-green-500/30" /> Attended
-                      </div>
-                      <div className="flex items-center gap-1.5 text-[8px] font-bold text-muted-foreground uppercase">
-                        <div className="w-2 h-2 rounded-sm bg-destructive/20 border border-destructive/30" /> Missed
-                      </div>
-                      <div className="flex items-center gap-1.5 text-[8px] font-bold text-muted-foreground uppercase">
-                        <div className="w-2 h-2 rounded-sm bg-muted/10 border border-muted/20" /> Off-day
-                      </div>
-                    </div>
-                    <div className="text-[10px] font-black text-primary bg-primary/5 px-2 py-1 rounded border border-primary/10 uppercase">
-                      Attendance: {analytics.rate}% ({analytics.attended}/{analytics.totalSched} Scheduled)
-                    </div>
-                  </div>
-                </Card>
-              </div>
+              </Card>
             )}
           </div>
         </main>
@@ -1711,146 +1532,27 @@ export default function ClientView() {
   }
 
   return (
-    <div className="min-h-screen bg-background flex flex-col items-center justify-center p-6 text-center">
-      {/* No navigation buttons - users must stay on this page until session is found */}
-
-      <div className="mb-12 relative">
-        <div className="w-28 h-28 bg-primary/10 rounded-full flex items-center justify-center animate-pulse">
-          <Smartphone className="w-12 h-12 text-primary" />
-        </div>
-        {!availableSession && (
-          <div className="absolute inset-0 rounded-full border-4 border-primary/20 animate-ping" />
-        )}
-      </div>
-      <h1 className="text-3xl font-bold mb-4">
-        {availableSession ? (
-          "Session Found!"
-        ) : (
-          <span className="inline-flex">
-            Scanning
-            <span className="inline-flex w-8">
-              <motion.span
-                animate={{ opacity: [0, 1, 0] }}
-                transition={{ duration: 2.5, repeat: Infinity, times: [0, 0.5, 1], delay: 0 }}
-              >
-                .
-              </motion.span>
-              <motion.span
-                animate={{ opacity: [0, 1, 0] }}
-                transition={{ duration: 2.5, repeat: Infinity, times: [0, 0.5, 1], delay: 0.5 }}
-              >
-                .
-              </motion.span>
-              <motion.span
-                animate={{ opacity: [0, 1, 0] }}
-                transition={{ duration: 2.5, repeat: Infinity, times: [0, 0.5, 1], delay: 1 }}
-              >
-                .
-              </motion.span>
-            </span>
-          </span>
-        )}
-      </h1>
-      <p className="text-muted-foreground max-w-[280px] mb-12">
-        {availableSession
-          ? (
-            <span>
-              Connect to:{" "}
-              <span className="font-black text-foreground">
-                {availableSession.hostName}
-              </span>
-            </span>
-          )
-          : "We are searching for your host's local server."}
-      </p>
-
-      <div className="grid grid-cols-1 gap-4 w-full max-w-xs">
-        {availableSession ? (
-          <Button
-            size="lg"
-            className="w-full h-16 text-xl font-bold rounded-2xl shadow-2xl shadow-primary/30"
-            onClick={connect}
-          >
-            Enter Session
-          </Button>
-        ) : (
-          <div className="flex flex-col items-center gap-4 w-full">
-            <div className="flex items-center gap-3 text-muted-foreground font-medium">
-              <Loader2 className="w-5 h-5 animate-spin" /> Scanning network...
-            </div>
-
-            {/* Discovered Sessions List */}
-            {discoveredSessions.length > 0 ? (
-              <div className="w-full space-y-2">
-                <p className="text-xs font-bold text-muted-foreground ml-1">Available Sessions</p>
-                {discoveredSessions.map((session) => (
-                  <Card 
-                    key={session.id}
-                    className="p-3 cursor-pointer hover:bg-primary/5 transition-colors border-primary/20 bg-card/50"
-                    onClick={() => handleJoinDiscoveredSession(session.id)}
-                  >
-                    <div className="flex items-start justify-between gap-3">
-                      <div className="flex-1 min-w-0">
-                        <h3 className="text-sm font-bold truncate">{session.hostName}</h3>
-                        <p className="text-xs text-muted-foreground">
-                          Status: <span className="capitalize font-medium">{session.status}</span>
-                        </p>
-                        <p className="text-xs text-muted-foreground font-mono">{session.id}</p>
-                      </div>
-                      <Button
-                        size="sm"
-                        className="shrink-0 h-8"
-                        onClick={() => handleJoinDiscoveredSession(session.id)}
-                      >
-                        Join
-                      </Button>
-                    </div>
-                  </Card>
-                ))}
-              </div>
-            ) : (
-              <p className="text-xs text-muted-foreground italic">No sessions found. Searching...</p>
-            )}
-
-            <Card className="p-4 bg-muted/50 border-dashed w-full text-left">
-              <div className="flex items-start gap-3">
-                <HelpCircle className="w-5 h-5 text-primary shrink-0 mt-0.5" />
-                <div className="w-full">
-                  <h4 className="text-sm font-bold">Not finding it?</h4>
-                  <p className="text-xs text-muted-foreground leading-relaxed mb-3">
-                    Ensure you are connected to the local Wi-Fi. The host
-                    must have the session active.
-                  </p>
-                  <div className="flex gap-2">
-                    <Input
-                      type="text"
-                      placeholder="Enter session ID"
-                      value={manualSessionId}
-                      onChange={(e) => setManualSessionId(e.target.value)}
-                      onKeyDown={(e) => e.key === "Enter" && handleManualSessionLookup()}
-                      disabled={manualSessionLoading}
-                      className="h-8 text-xs"
-                    />
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      onClick={handleManualSessionLookup}
-                      disabled={manualSessionLoading || !manualSessionId.trim()}
-                      className="h-8 text-xs whitespace-nowrap"
-                    >
-                      {manualSessionLoading ? (
-                        <Loader2 className="w-4 h-4 animate-spin" />
-                      ) : (
-                        "Check"
-                      )}
-                    </Button>
-                  </div>
-                </div>
-              </div>
-            </Card>
-          </div>
-        )}
-      </div>
+    <div className="min-h-[100dvh] bg-background">
+      <header className="mx-auto flex max-w-5xl items-center justify-between px-5 py-5 sm:px-8">
+        <button onClick={() => setLocation("/")} className="flex items-center gap-2 rounded-lg text-sm font-bold" aria-label="Return to AttendSync home"><div className="grid h-9 w-9 place-items-center rounded-xl bg-primary text-primary-foreground"><BookOpenCheck className="h-5 w-5" /></div>AttendSync</button>
+        <span className="font-mono text-[10px] uppercase tracking-[.15em] text-muted-foreground">Attendee check-in</span>
+      </header>
+      <main className="mx-auto grid w-full max-w-5xl gap-8 px-5 pb-12 pt-5 sm:px-8 lg:grid-cols-[.9fr_1.1fr] lg:pt-14">
+        <section className="space-y-5">
+          <p className="font-mono text-[10px] uppercase tracking-[.18em] text-primary">Join a session</p>
+          <h1 className="font-display text-4xl font-extrabold tracking-[-.05em] sm:text-5xl">Find the right room.</h1>
+          <p className="max-w-md text-sm leading-6 text-muted-foreground">Open the link from your host or enter the session ID. Confirm the name before sharing your details.</p>
+          {isLoadingSession && <Card className="animate-pulse p-5"><div className="h-3 w-24 rounded bg-muted" /><div className="mt-3 h-5 w-2/3 rounded bg-muted" /><div className="mt-2 h-3 w-1/2 rounded bg-muted" /></Card>}
+          {availableSession && <Card className="border-primary/30 bg-primary/5 p-5"><p className="font-mono text-[10px] uppercase tracking-[.14em] text-primary">Session identified</p><h2 className="mt-2 font-display text-2xl font-extrabold">{availableSession.hostName}</h2><p className="mt-1 text-xs text-muted-foreground">{availableSession.status === "paused" ? "Check-in is paused by the host." : `Starts ${availableSession.startTime ? format(new Date(availableSession.startTime), "PPp") : "as scheduled"}`}</p><p className="mt-3 font-mono text-[10px] text-muted-foreground">SESSION ID / {availableSession.id}</p><Button className="mt-5 w-full" onClick={connect} disabled={availableSession.status === "paused"}>{availableSession.status === "paused" ? "Wait for the host to resume" : "Continue to check-in"} <ArrowRight className="ml-2 h-4 w-4" /></Button></Card>}
+          {sessionError && <div role="alert" className="rounded-xl border border-destructive/25 bg-destructive/5 p-4 text-sm text-destructive">{sessionError}<Button variant="ghost" size="sm" className="mt-2 block" onClick={() => void refreshSession()}>Try again</Button></div>}
+          {!isLoadingSession && !availableSession && !sessionError && discoveredSessions.length > 0 && <div className="space-y-2"><h2 className="text-xs font-bold uppercase tracking-wider text-muted-foreground">Available sessions</h2>{discoveredSessions.map(item => <Card key={item.id} className="flex items-center justify-between gap-3 p-4"><div className="min-w-0"><p className="truncate font-bold">{item.hostName}</p><p className="mt-1 font-mono text-[10px] text-muted-foreground">{item.id} · {item.status}</p></div><Button size="sm" onClick={() => handleJoinDiscoveredSession(item.id)}>Select</Button></Card>)}</div>}
+        </section>
+        <section className="h-fit rounded-2xl border border-border bg-card p-5 shadow-sm sm:p-7">
+          <div className="flex items-center gap-3"><div className="grid h-10 w-10 place-items-center rounded-xl bg-accent/20 text-foreground"><QrCode className="h-5 w-5" /></div><div><h2 className="font-display text-xl font-extrabold">Have a session ID?</h2><p className="text-xs text-muted-foreground">Enter the code shared by your host.</p></div></div>
+          <div className="mt-5 flex gap-2"><Input value={manualSessionId} onChange={event => setManualSessionId(event.target.value)} onKeyDown={event => event.key === "Enter" && void handleManualSessionLookup()} placeholder="Session ID" aria-label="Session ID" disabled={manualSessionLoading} /><Button onClick={() => void handleManualSessionLookup()} disabled={manualSessionLoading || !manualSessionId.trim()}>{manualSessionLoading ? <Loader2 className="h-4 w-4 animate-spin" /> : "Find"}</Button></div>
+          <div className="mt-5 border-t border-border pt-4"><p className="text-sm font-bold">A note about check-in</p><p className="mt-1 text-xs leading-5 text-muted-foreground">Standard form check-in is available without a camera. A successful confirmation appears after the session accepts your record.</p></div>
+        </section>
+      </main>
       <PortDetector />
     </div>
   );
