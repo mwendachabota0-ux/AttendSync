@@ -18,9 +18,6 @@ export interface IStorage {
   insertSubmission(sub: any): Promise<any>;
   getSubmissions(sessionId: string): Promise<any[]>;
   updateSubmission(id: string, updates: any): Promise<any>;
-  // --- Chat ---
-  insertChatMessage(msg: any): Promise<any>;
-  getChatMessages(sessionId: string): Promise<any[]>;
   // --- User Face Encodings (for face recognition) ---
   updateUser(id: string, updates: any): Promise<User | undefined>;
 

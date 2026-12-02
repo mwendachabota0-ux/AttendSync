@@ -128,21 +128,15 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
         }
       }
       
-      // Get submissions and messages if session exists
+      // Get submissions if session exists
       let submissions: any[] = [];
-      let messages: any[] = [];
       if (session?.id) {
-        console.log("Loading submissions and messages for session:", session.id);
+        console.log("Loading submissions for session:", session.id);
         submissions = await storage.getSubmissions(session.id);
-        messages = await storage.getChatMessages(session.id);
-        console.log(`Found ${submissions.length} submissions and ${messages.length} messages`);
+        console.log(`Found ${submissions.length} submissions`);
       }
       
-      res.json({ 
-        session,
-        submissions,
-        messages
-      });
+      res.json({ session, submissions });
     } catch (err) {
       console.error("Error fetching host session:", err);
       res.status(500).json({ error: "Failed to fetch host session" });
@@ -479,26 +473,6 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
       res.json(updated);
     } catch (e) {
       res.status(500).json({ error: "Failed to update submission" });
-    }
-  });
-
-  // --- Chat ---
-  app.post("/api/chat", async (req: Request, res: Response) => {
-    try {
-      const msg = req.body;
-      const created = await storage.insertChatMessage(msg);
-      res.status(201).json(created);
-    } catch (e) {
-      res.status(500).json({ error: "Failed to send message" });
-    }
-  });
-
-  app.get("/api/chat/:sessionId", async (req: Request, res: Response) => {
-    try {
-      const messages = await storage.getChatMessages(req.params.sessionId);
-      res.json(messages);
-    } catch (e) {
-      res.status(500).json({ error: "Failed to fetch chat messages" });
     }
   });
 

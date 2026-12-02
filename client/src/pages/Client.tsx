@@ -18,14 +18,12 @@ import {
   CheckCircle,
   ArrowRight,
   Loader2,
-  MessageSquare,
   ChevronLeft,
   Home as HomeIcon,
   ScanFace,
   UserPlus,
   ShieldCheck,
   HelpCircle,
-  Send,
   BarChart3,
   TrendingUp,
   Activity,
@@ -35,8 +33,6 @@ import {
   Check,
   ChevronRight,
   Calendar,
-  X,
-  Bell,
   Clock,
   Camera
 } from "lucide-react";
@@ -58,7 +54,6 @@ export default function ClientView() {
   const { isAuthenticated, user, login, logout } = useServerAuth();
   const { get: apiGet, post: apiPost } = useServerAPI();
   const [submissionData, setSubmissionData] = useState<any>(null);
-  const [chatInput, setChatInput] = useState("");
   const [userName, setUserName] = useState("");
   const [clientId] = useState(() => `client_${Math.random().toString(36).substr(2, 9)}`);
   
@@ -75,7 +70,6 @@ export default function ClientView() {
   const [availableSession, setAvailableSession] = useState<any>(null);
   const [isConnected, setIsConnected] = useState(false);
   const [submitted, setSubmitted] = useState(false);
-  const [messages, setMessages] = useState<any[]>([]);
   const [networkSubmissions, setNetworkSubmissions] = useState<any[]>([]);
 
   // Session discovery for network scanning
@@ -149,10 +143,6 @@ export default function ClientView() {
       }
       // Handle submission broadcasts
       else if (message.event === "submission") {
-        // Could trigger UI refresh if needed
-      }
-      // Handle message broadcasts
-      else if (message.event === "message") {
         // Could trigger UI refresh if needed
       }
     }
@@ -247,14 +237,9 @@ export default function ClientView() {
     }
   };
 
-  // Load messages and submissions when connected to a session
+  // Load submissions when connected to a session
   useEffect(() => {
     if (isConnected && availableSession?.id) {
-      // Load messages
-      apiGet(`/api/chat/${availableSession.id}`)
-        .then(setMessages)
-        .catch(console.error);
-      
       // Load submissions
       apiGet(`/api/checkins/${availableSession.id}`)
         .then(setNetworkSubmissions)
@@ -460,118 +445,6 @@ export default function ClientView() {
       setSubmitted(true);
       reset();
     }
-  };
-
-  const [replyTo, setReplyTo] = useState<any>(null);
-  const audioRef = useRef<HTMLAudioElement | null>(null);
-
-  const [chatVolume, setChatVolume] = useState(0.6);
-  const [selectedSound, setSelectedSound] = useState("crisp-click");
-  const [showSettings, setShowSettings] = useState(false);
-
-  const notificationSounds = [
-    { id: "minimal-ping", name: "Minimal Ping", url: "https://assets.mixkit.co/active_storage/sfx/2571/2571-preview.mp3" },
-    { id: "glass-tap", name: "Glass Tap", url: "https://assets.mixkit.co/active_storage/sfx/2358/2358-preview.mp3" },
-    { id: "soft-pulse", name: "Soft Pulse", url: "https://assets.mixkit.co/active_storage/sfx/3005/3005-preview.mp3" },
-    { id: "crisp-click", name: "Crisp Click", url: "https://assets.mixkit.co/active_storage/sfx/2354/2354-preview.mp3" },
-    { id: "zen-bowl", name: "Zen Bowl", url: "https://assets.mixkit.co/active_storage/sfx/1114/1114-preview.mp3" }
-  ];
-
-  const settingsRef = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    const handleClickOutside = (event: MouseEvent) => {
-      if (settingsRef.current && !settingsRef.current.contains(event.target as Node)) {
-        setShowSettings(false);
-      }
-    };
-
-    if (showSettings) {
-      document.addEventListener("mousedown", handleClickOutside);
-    }
-    return () => {
-      document.removeEventListener("mousedown", handleClickOutside);
-    };
-  }, [showSettings]);
-
-  useEffect(() => {
-    const sound = notificationSounds.find(s => s.id === selectedSound);
-    if (sound) {
-      audioRef.current = new Audio(sound.url);
-      audioRef.current.loop = false;
-      audioRef.current.volume = chatVolume;
-    }
-  }, [selectedSound, chatVolume]);
-
-  const [lastMessageId, setLastMessageId] = useState<number | null>(() => {
-    // Initialize with the timestamp of the last message to avoid alerting on already existing messages
-    if (messages.length > 0) {
-      return messages[messages.length - 1].timestamp;
-    }
-    return null;
-  });
-
-  useEffect(() => {
-    if (messages.length > 0) {
-      const latestMsg = messages[messages.length - 1];
-      // Only play sound if it's a new message that arrived after our initial state
-      if (lastMessageId !== null && latestMsg.timestamp > lastMessageId) {
-        setLastMessageId(latestMsg.timestamp);
-        // Reset and play
-        if (audioRef.current) {
-          audioRef.current.currentTime = 0;
-          audioRef.current.play().catch(() => console.log("Audio play blocked"));
-        }
-      } else if (lastMessageId === null) {
-        // First set of messages received, just track the ID without sound
-        setLastMessageId(latestMsg.timestamp);
-      }
-    }
-  }, [messages, lastMessageId]);
-
-  const scrollToMessage = (msgId: string) => {
-    const element = document.getElementById(`msg-${msgId}`);
-    if (element) {
-      element.scrollIntoView({ behavior: "smooth", block: "center" });
-      element.classList.add("ring-2", "ring-primary", "ring-offset-2");
-      setTimeout(() => {
-        element.classList.remove("ring-2", "ring-primary", "ring-offset-2");
-      }, 2000);
-    }
-  };
-
-  const sendMessage = async (content: string, senderName: string, photo?: string | null) => {
-    try {
-      const message = {
-        sessionId: availableSession.id,
-        senderId: clientId,
-        senderName: senderName,
-        content: content,
-        timestamp: Date.now(),
-        photo: photo
-      };
-      
-      await apiPost("/api/chat", message);
-    } catch (err) {
-      console.error("Failed to send message:", err);
-    }
-  };
-
-  const handleSendChat = () => {
-    if (!chatInput.trim()) return;
-    const nameToUse = submissionData?.name || submissionData?.["Full Name"] || userName || "Guest";
-    const photoToUse = submissionData?.photo || profilePhoto;
-    // Include the original message ID in the content for linking
-    const content = replyTo ? `[Reply to ${replyTo.senderName} ID:${replyTo.timestamp}: ${replyTo.content.substring(0, 20)}...] ${chatInput}` : chatInput;
-    sendMessage(content, nameToUse, photoToUse);
-    // Broadcast message to host
-    wsSend("message", { 
-      senderName: nameToUse, 
-      content,
-      timestamp: new Date().toISOString()
-    });
-    setChatInput("");
-    setReplyTo(null);
   };
 
   const handleSetUserName = (val: string) => {
@@ -832,29 +705,7 @@ export default function ClientView() {
     });
   };
 
-  const chatEndRef = useRef<HTMLDivElement>(null);
-  const prevMessageCount = useRef(0);
-  const [isAtBottom, setIsAtBottom] = useState(true);
   const [activeTab, setActiveTab] = useState("form");
-
-  const scrollToBottom = (behavior: ScrollBehavior = "smooth") => {
-    chatEndRef.current?.scrollIntoView({ behavior, block: "nearest" });
-  };
-
-  useEffect(() => {
-    if (activeTab === "chat" && messages.length > prevMessageCount.current) {
-      if (isAtBottom) {
-        scrollToBottom("smooth");
-      }
-      prevMessageCount.current = messages.length;
-    }
-  }, [messages, activeTab, isAtBottom]);
-
-  const handleChatScroll = (e: React.UIEvent<HTMLDivElement>) => {
-    const target = e.currentTarget;
-    const isBottom = Math.abs(target.scrollHeight - target.clientHeight - target.scrollTop) < 50;
-    setIsAtBottom(isBottom);
-  };
 
   const [showShareModal, setShowShareModal] = useState(false);
   const [copied, setCopied] = useState(false);
@@ -1268,20 +1119,13 @@ export default function ClientView() {
               onValueChange={setActiveTab}
               className="w-full"
             >
-              <TabsList className="grid w-full grid-cols-4 max-w-md mx-auto bg-card border shadow-sm h-11">
+              <TabsList className="grid w-full grid-cols-3 max-w-md mx-auto bg-card border shadow-sm h-11">
                 <TabsTrigger
                   value="form"
                   disabled={isSessionPaused}
                   className="gap-1.5 font-bold px-1 text-[9px] py-1"
                 >
                   <Activity className="w-3.5 h-3.5" /> Form
-                </TabsTrigger>
-                <TabsTrigger
-                  value="chat"
-                  disabled={!isLoggedIn || isSessionPaused}
-                  className="gap-1.5 font-bold px-1 text-[9px] py-1 disabled:opacity-50 data-[state=active]:bg-primary/10"
-                >
-                  <MessageSquare className="w-3.5 h-3.5" /> Chat
                 </TabsTrigger>
                 <TabsTrigger
                   value="stats"
@@ -1639,162 +1483,6 @@ export default function ClientView() {
                     </p>
                   </Card>
                 )}
-              </div>
-            )}
-
-            {activeTab === "chat" && (
-              <div className="flex flex-col animate-in fade-in slide-in-from-bottom-4 duration-500">
-                <Card className="flex flex-col min-h-[300px] max-h-[600px] p-6 border-none shadow-2xl bg-card/80 backdrop-blur-xl rounded-[2.5rem] overflow-hidden transition-all duration-300">
-                  <div className="flex items-center gap-4 mb-6 pb-4 border-b">
-                    <div className="w-12 h-12 bg-primary/10 rounded-2xl flex items-center justify-center">
-                      <MessageSquare className="w-6 h-6 text-primary" />
-                    </div>
-                    <div className="flex items-center justify-between flex-1 pr-2">
-                      <div>
-                        <h3 className="font-black tracking-tight">Session Chat</h3>
-                        <p className="text-[10px] text-muted-foreground uppercase font-bold tracking-widest text-left">Live Discussion</p>
-                      </div>
-                      
-                      <div className="relative">
-                        <Button 
-                          variant="ghost" 
-                          size="icon" 
-                          onClick={() => setShowSettings(!showSettings)}
-                          className={cn("h-10 w-10 rounded-xl transition-all", showSettings ? "bg-primary/10 text-primary" : "text-muted-foreground hover:bg-muted")}
-                        >
-                          <Bell className="w-5 h-5" />
-                        </Button>
-
-                        <AnimatePresence>
-                          {showSettings && (
-                            <motion.div 
-                              ref={settingsRef}
-                              initial={{ opacity: 0, scale: 0.9, y: 10 }}
-                              animate={{ opacity: 1, scale: 1, y: 0 }}
-                              exit={{ opacity: 0, scale: 0.9, y: 10 }}
-                              className="absolute top-full right-0 mt-2 w-64 p-5 bg-card border shadow-2xl rounded-3xl z-[100] space-y-4 text-left"
-                            >
-                              <div className="space-y-3">
-                                <Label className="text-[10px] font-black uppercase tracking-widest opacity-50">Notification Sound</Label>
-                                <div className="grid grid-cols-1 gap-1.5">
-                                  {notificationSounds.map((sound) => (
-                                    <button
-                                      key={sound.id}
-                                      onClick={() => {
-                                        setSelectedSound(sound.id);
-                                        const preview = new Audio(sound.url);
-                                        preview.volume = chatVolume;
-                                        preview.play().catch(() => {});
-                                      }}
-                                      className={cn(
-                                        "w-full px-3 py-2.5 rounded-xl text-left text-xs font-bold transition-all flex items-center justify-between",
-                                        selectedSound === sound.id ? "bg-primary text-primary-foreground shadow-lg" : "hover:bg-muted"
-                                      )}
-                                    >
-                                      {sound.name}
-                                    </button>
-                                  ))}
-                                </div>
-                              </div>
-
-                              <div className="space-y-3 pt-2 border-t border-dashed">
-                                <div className="flex items-center justify-between">
-                                  <Label className="text-[10px] font-black uppercase tracking-widest opacity-50">Volume</Label>
-                                  <span className="text-[10px] font-black font-mono">{Math.round(chatVolume * 100)}%</span>
-                                </div>
-                                <Progress value={chatVolume * 100} className="h-1.5" />
-                              </div>
-                            </motion.div>
-                          )}
-                        </AnimatePresence>
-                      </div>
-                    </div>
-                  </div>
-                  <div className="flex-1 overflow-y-auto pr-4" onScroll={handleChatScroll} ref={chatEndRef}>
-                    <div className="space-y-6">
-                      {messages.map((msg, i) => (
-                        <div key={i} id={`msg-${msg.timestamp}`} className={cn("flex gap-3", msg.senderId === user?.id ? "flex-row-reverse" : "flex-row")}>
-                          <div className="w-8 h-8 rounded-xl overflow-hidden shrink-0 border-2 border-background shadow-sm mt-6">
-                            {msg.senderPhoto ? (
-                              <img src={msg.senderPhoto} alt={msg.senderName} className="w-full h-full object-cover" />
-                            ) : (
-                              <div className="w-full h-full bg-muted flex items-center justify-center text-[10px] font-black text-muted-foreground">
-                                {msg.senderName.charAt(0)}
-                              </div>
-                            )}
-                          </div>
-                          <div className={cn("flex flex-col gap-1.5 max-w-[85%]", msg.senderId === user?.id ? "items-end" : "items-start")}>
-                            <div className="flex items-center gap-2 px-1">
-                              <span className="text-[10px] font-black text-muted-foreground uppercase tracking-wider">{msg.senderName}</span>
-                              <span className="text-[8px] text-muted-foreground/40 font-bold">{format(new Date(msg.timestamp), "HH:mm")}</span>
-                            </div>
-                            <div className={cn("px-5 py-3 rounded-2xl text-sm font-medium shadow-sm relative group/msg transition-all duration-500", msg.senderId === user?.id ? "bg-primary text-primary-foreground rounded-tr-none" : "bg-muted rounded-tl-none")}>
-                              {msg.content.startsWith("[Reply to") ? (
-                                <div 
-                                  className="mb-2 pb-2 border-b border-current/20 opacity-80 text-[11px] italic cursor-pointer hover:underline text-left"
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    const idMatch = msg.content.match(/ID:(\d+)/);
-                                    if (idMatch) scrollToMessage(idMatch[1]);
-                                  }}
-                                >
-                                  {msg.content.split("]")[0].replace("[", "").replace(/ID:\d+/, "")}
-                                </div>
-                              ) : null}
-                              {msg.content.startsWith("[Reply to") ? msg.content.split("]").slice(1).join("]").trim() : msg.content}
-                              
-                              <Button
-                                variant="ghost"
-                                size="icon"
-                                onClick={() => setReplyTo(msg)}
-                                title="Reply to message"
-                                className={cn(
-                                  "absolute top-1/2 -translate-y-1/2 opacity-0 group-hover/msg:opacity-100 transition-opacity h-8 w-8 rounded-full bg-background border shadow-sm z-10",
-                                  msg.senderId === user?.id ? "-left-10" : "-right-10"
-                                )}
-                              >
-                                <MessageSquare className="w-4 h-4 text-foreground" />
-                              </Button>
-                            </div>
-                          </div>
-                        </div>
-                      ))}
-                      <div ref={chatEndRef} />
-                    </div>
-                  </div>
-                  <div className="mt-6 pt-4 border-t space-y-3">
-                    {replyTo && (
-                      <div className="flex items-center justify-between px-4 py-2 bg-muted/50 rounded-xl text-xs animate-in slide-in-from-bottom-2">
-                        <div className="flex items-center gap-2 text-muted-foreground truncate">
-                          <MessageSquare className="w-3 h-3" />
-                          <span>Replying to <span className="font-bold">{replyTo.senderName}</span></span>
-                          <span className="opacity-60 truncate">"{replyTo.content}"</span>
-                        </div>
-                        <Button 
-                          variant="ghost" 
-                          size="icon" 
-                          onClick={() => setReplyTo(null)}
-                          className="h-6 w-6 rounded-lg hover:bg-muted"
-                        >
-                          <X className="w-3 h-3" />
-                        </Button>
-                      </div>
-                    )}
-                    <div className="flex gap-2">
-                      <Input
-                        value={chatInput}
-                        onChange={(e) => setChatInput(e.target.value)}
-                        onKeyPress={(e) => e.key === "Enter" && !isSessionPaused && handleSendChat()}
-                        placeholder={replyTo ? "Type your reply..." : "Type a message..."}
-                        disabled={isSessionPaused}
-                        className="h-12 bg-muted/50 border-none rounded-2xl font-medium px-5 disabled:opacity-50 disabled:cursor-not-allowed"
-                      />
-                      <Button onClick={handleSendChat} size="icon" disabled={isSessionPaused} className="h-12 w-12 rounded-2xl shadow-lg shadow-primary/20 shrink-0">
-                        <Send className="w-5 h-5" />
-                      </Button>
-                    </div>
-                  </div>
-                </Card>
               </div>
             )}
 

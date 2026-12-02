@@ -36,14 +36,6 @@ export function initDb() {
       timestamp TEXT,
       data TEXT
     );
-    CREATE TABLE IF NOT EXISTS chat_messages (
-      id TEXT PRIMARY KEY,
-      session_id TEXT,
-      sender_id TEXT,
-      sender_name TEXT,
-      content TEXT,
-      timestamp TEXT
-    );
     CREATE TABLE IF NOT EXISTS cooldowns (
       user_id TEXT PRIMARY KEY,
       timestamp INTEGER

@@ -35,20 +35,6 @@ interface AttendSyncDB extends DBSchema {
     };
     indexes: { 'by-session': string; 'by-synced': boolean };
   };
-  chatMessages: {
-    key: string;
-    value: {
-      id: string;
-      sessionId: string;
-      senderId: string;
-      senderName: string;
-      senderPhoto?: string;
-      content: string;
-      timestamp: string;
-      synced: boolean;
-    };
-    indexes: { 'by-session': string; 'by-synced': boolean };
-  };
   faceProfiles: {
     key: string;
     value: {
@@ -102,13 +88,6 @@ export async function getDB(): Promise<IDBPDatabase<AttendSyncDB>> {
         const submissionsStore = db.createObjectStore('submissions', { keyPath: 'id' });
         submissionsStore.createIndex('by-session', 'sessionId');
         submissionsStore.createIndex('by-synced', 'synced');
-      }
-
-      // Create chat messages store
-      if (!db.objectStoreNames.contains('chatMessages')) {
-        const chatStore = db.createObjectStore('chatMessages', { keyPath: 'id' });
-        chatStore.createIndex('by-session', 'sessionId');
-        chatStore.createIndex('by-synced', 'synced');
       }
 
       // Create face profiles store
@@ -186,19 +165,6 @@ export async function getAllSubmissions() {
   return await db.getAll('submissions');
 }
 
-// Chat message operations
-export async function saveChatMessage(message: any) {
-  const db = await getDB();
-  await db.put('chatMessages', { ...message, synced: false });
-  console.log('💾 Chat message saved to IndexedDB:', message.id);
-}
-
-export async function getChatMessagesBySession(sessionId: string) {
-  const db = await getDB();
-  const index = db.transaction('chatMessages').store.index('by-session');
-  return await index.getAll(sessionId);
-}
-
 // Face profile operations
 export async function saveFaceProfile(profile: any) {
   const db = await getDB();
@@ -269,12 +235,6 @@ export async function getUnsyncedSubmissions() {
   return await index.getAll(false);
 }
 
-export async function getUnsyncedChatMessages() {
-  const db = await getDB();
-  const index = db.transaction('chatMessages').store.index('by-synced');
-  return await index.getAll(false);
-}
-
 export async function getUnsyncedFaceProfiles() {
   const db = await getDB();
   const index = db.transaction('faceProfiles').store.index('by-synced');
@@ -298,14 +258,6 @@ export async function markSubmissionSynced(id: string) {
   }
 }
 
-export async function markChatMessageSynced(id: string) {
-  const db = await getDB();
-  const message = await db.get('chatMessages', id);
-  if (message) {
-    await db.put('chatMessages', { ...message, synced: true });
-  }
-}
-
 export async function markFaceProfileSynced(userId: string) {
   const db = await getDB();
   const profile = await db.get('faceProfiles', userId);
@@ -319,7 +271,6 @@ export async function clearAllData() {
   const db = await getDB();
   await db.clear('sessions');
   await db.clear('submissions');
-  await db.clear('chatMessages');
   await db.clear('faceProfiles');
   await db.clear('syncQueue');
   console.log('🗑️ All IndexedDB data cleared');

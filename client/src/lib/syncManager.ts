@@ -5,11 +5,9 @@ import {
   addToSyncQueue,
   getUnsyncedSessions,
   getUnsyncedSubmissions,
-  getUnsyncedChatMessages,
   getUnsyncedFaceProfiles,
   markSessionSynced,
   markSubmissionSynced,
-  markChatMessageSynced,
   markFaceProfileSynced,
 } from './db';
 
@@ -73,10 +71,9 @@ export class SyncManager {
     console.log('🔄 Starting sync...');
 
     try {
-      // Sync in order: sessions → submissions → chat → faces
+      // Sync in order: sessions → submissions → faces
       await this.syncSessions();
       await this.syncSubmissions();
-      await this.syncChatMessages();
       await this.syncFaceProfiles();
       await this.processSyncQueue();
 
@@ -136,30 +133,6 @@ export class SyncManager {
     }
   }
 
-  private async syncChatMessages() {
-    const unsynced = await getUnsyncedChatMessages();
-    console.log(`📤 Syncing ${unsynced.length} chat messages...`);
-
-    for (const message of unsynced) {
-      try {
-        const response = await fetch(`${API_BASE_URL}/api/chat`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(message),
-        });
-
-        if (response.ok) {
-          await markChatMessageSynced(message.id);
-          console.log(`✅ Chat message synced: ${message.id}`);
-        } else {
-          console.warn(`⚠️ Failed to sync chat message: ${message.id}`);
-        }
-      } catch (error) {
-        console.error(`❌ Error syncing chat message ${message.id}:`, error);
-      }
-    }
-  }
-
   private async syncFaceProfiles() {
     const unsynced = await getUnsyncedFaceProfiles();
     console.log(`📤 Syncing ${unsynced.length} face profiles...`);
@@ -197,6 +170,9 @@ export class SyncManager {
     console.log(`📤 Processing ${queue.length} queued items...`);
 
     for (const item of queue) {
+      // Keep older locally queued chat records intact; messaging is no longer active.
+      if (item.type === 'chat') continue;
+
       try {
         const success = await this.syncQueueItem(item);
         
@@ -223,7 +199,6 @@ export class SyncManager {
     const endpoints: Record<string, string> = {
       session: '/api/sessions',
       submission: '/api/submissions',
-      chat: '/api/chat',
       face: '/api/face/enroll',
     };
 

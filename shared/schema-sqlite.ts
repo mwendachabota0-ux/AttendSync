@@ -24,15 +24,6 @@ export interface Submission {
   data: string; // JSON stringified submission data
 }
 
-export interface ChatMessage {
-  id: string;
-  sessionId: string;
-  senderId: string;
-  senderName: string;
-  content: string;
-  timestamp: string;
-}
-
 export interface FaceProfile {
   id: string;
   userId: string;
@@ -59,13 +50,6 @@ export const insertSubmissionSchema = z.object({
   data: z.any(),
 });
 
-export const insertChatMessageSchema = z.object({
-  sessionId: z.string(),
-  senderId: z.string(),
-  senderName: z.string(),
-  content: z.string(),
-});
-
 export const insertFaceProfileSchema = z.object({
   userId: z.string(),
   name: z.string(),
@@ -75,5 +59,4 @@ export const insertFaceProfileSchema = z.object({
 export type InsertUser = z.infer<typeof insertUserSchema>;
 export type InsertSession = z.infer<typeof insertSessionSchema>;
 export type InsertSubmission = z.infer<typeof insertSubmissionSchema>;
-export type InsertChatMessage = z.infer<typeof insertChatMessageSchema>;
 export type InsertFaceProfile = z.infer<typeof insertFaceProfileSchema>;

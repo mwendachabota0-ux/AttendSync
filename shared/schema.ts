@@ -44,18 +44,6 @@ export const submissions = pgTable("submissions", {
   manualOverride: text("manual_override"),
 });
 
-// --- Chat Messages Table ---
-export const chatMessages = pgTable("chat_messages", {
-  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
-  sessionId: varchar("session_id").notNull(),
-  senderId: varchar("sender_id").notNull(),
-  senderName: text("sender_name").notNull(),
-  senderPhoto: text("sender_photo"),
-  content: text("content").notNull(),
-  timestamp: text("timestamp").notNull(),
-});
-
-
 // --- Registered Faces Table (Face Encodings for Privacy) ---
 export const registeredFaces = pgTable("registered_faces", {
   id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),

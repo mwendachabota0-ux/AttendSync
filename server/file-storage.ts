@@ -7,13 +7,12 @@ const DATA_DIR = path.join(process.cwd(), "data");
 const USERS_FILE = path.join(DATA_DIR, "users.json");
 const SESSIONS_FILE = path.join(DATA_DIR, "sessions.json");
 const SUBMISSIONS_FILE = path.join(DATA_DIR, "submissions.json");
-const CHAT_FILE = path.join(DATA_DIR, "chat.json");
 const FACES_FILE = path.join(DATA_DIR, "faces.json");
 const COOLDOWN_FILE = path.join(DATA_DIR, "cooldowns.json");
 
 async function ensureDataFiles() {
   await fs.mkdir(DATA_DIR, { recursive: true });
-  for (const file of [USERS_FILE, SESSIONS_FILE, SUBMISSIONS_FILE, CHAT_FILE, FACES_FILE, COOLDOWN_FILE]) {
+  for (const file of [USERS_FILE, SESSIONS_FILE, SUBMISSIONS_FILE, FACES_FILE, COOLDOWN_FILE]) {
     try { await fs.access(file); } catch { await fs.writeFile(file, file === COOLDOWN_FILE ? "{}" : "[]"); }
   }
 }
@@ -175,18 +174,6 @@ export class FileStorage implements IStorage {
     await writeJson(SUBMISSIONS_FILE, submissions);
     return submissions[idx];
   }
-  async insertChatMessage(msg: any) {
-    const chat = await readJson(CHAT_FILE);
-    const newMsg = { ...msg, id: randomUUID() };
-    chat.push(newMsg);
-    await writeJson(CHAT_FILE, chat);
-    return newMsg;
-  }
-  async getChatMessages(sessionId: string) {
-    const chat = await readJson(CHAT_FILE);
-    return chat.filter((m: any) => m.sessionId === sessionId);
-  }
-
   async upsertFaceProfile(profile: any) {
     const faces = await readJson(FACES_FILE);
     const idx = faces.findIndex((p: any) => p.userId === profile.userId);

@@ -1,4 +1,4 @@
-const CACHE_NAME = 'attendsync-v1';
+const CACHE_NAME = 'attendsync-v2';
 const STATIC_ASSETS = [
   '/',
   '/index.html',
@@ -172,10 +172,12 @@ async function deleteFromStore(db, storeName, key) {
 }
 
 async function syncItem(item) {
+  // Keep any old chat queue records locally; messaging is no longer active.
+  if (item.type === 'chat') return false;
+
   const endpoints = {
     session: '/api/sessions',
     submission: '/api/submissions',
-    chat: '/api/chat',
     face: '/api/face/enroll',
   };
   

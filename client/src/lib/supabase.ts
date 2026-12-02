@@ -131,38 +131,6 @@ export interface Database {
           created_at?: string;
         };
       };
-      chat_messages: {
-        Row: {
-          id: string;
-          session_id: string | null;
-          sender_id: string;
-          sender_name: string;
-          sender_photo: string | null;
-          content: string;
-          timestamp: string;
-          created_at: string;
-        };
-        Insert: {
-          id?: string;
-          session_id?: string | null;
-          sender_id: string;
-          sender_name: string;
-          sender_photo?: string | null;
-          content: string;
-          timestamp: string;
-          created_at?: string;
-        };
-        Update: {
-          id?: string;
-          session_id?: string | null;
-          sender_id?: string;
-          sender_name?: string;
-          sender_photo?: string | null;
-          content?: string;
-          timestamp?: string;
-          created_at?: string;
-        };
-      };
       registered_faces: {
         Row: {
           id: string;

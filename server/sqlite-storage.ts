@@ -71,24 +71,6 @@ export class SQLiteStorage implements IStorage {
     db.prepare('UPDATE submissions SET data = ? WHERE id = ?').run(JSON.stringify(updated), id);
     return updated;
   }
-  async insertChatMessage(msg: any) {
-    const id = msg.id || randomUUID();
-    db.prepare('INSERT INTO chat_messages (id, session_id, sender_id, sender_name, content, timestamp) VALUES (?, ?, ?, ?, ?, ?)')
-      .run(id, msg.sessionId, msg.senderId, msg.senderName, msg.content, msg.timestamp || new Date().toISOString());
-    return { ...msg, id };
-  }
-  async getChatMessages(sessionId: string) {
-    const rows = db.prepare('SELECT * FROM chat_messages WHERE session_id = ? ORDER BY timestamp ASC').all(sessionId);
-    return rows.map((r: any) => ({
-      id: r.id,
-      sessionId: r.session_id,
-      senderId: r.sender_id,
-      senderName: r.sender_name,
-      senderPhoto: null,
-      content: r.content,
-      timestamp: r.timestamp
-    }));
-  }
   async updateUser(id: string, updates: any) {
     // Implement as needed
     return undefined;

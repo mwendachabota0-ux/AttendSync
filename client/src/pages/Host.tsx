@@ -23,8 +23,6 @@ import {
   ShieldCheck, 
   Play, 
   StopCircle,
-  MessageSquare,
-  Send,
   Download,
   Home as HomeIcon,
   ChevronLeft,
@@ -100,7 +98,6 @@ export default function HostDashboard() {
   const [lateThreshold, setLateThreshold] = useState("15");
   const [newFieldLabel, setNewFieldLabel] = useState("");
   const [newFieldType, setNewFieldType] = useState<FormField["type"]>("text");
-  const [chatInput, setChatInput] = useState("");
   const [useBiometrics, setUseBiometrics] = useState(true);
   const [requireProfilePicture, setRequireProfilePicture] = useState(true);
   const [allowAvatars, setAllowAvatars] = useState(false);
@@ -123,17 +120,6 @@ export default function HostDashboard() {
   // Session and submissions states
   const [session, setSession] = useState<any>(null);
   const [submissions, setSubmissions] = useState<any[]>([]);
-  const [messages, setMessages] = useState<any[]>([]);
-
-  // Chat States
-  const [showSettings, setShowSettings] = useState(false);
-  const [chatVolume, setChatVolume] = useState(0.5);
-  const [selectedSound, setSelectedSound] = useState("classic");
-  const [replyTo, setReplyTo] = useState<any>(null);
-  const [autoScroll, setAutoScroll] = useState(false);
-  const chatEndRef = useRef<HTMLDivElement>(null);
-
-  const settingsRef = useRef<HTMLDivElement>(null);
 
 
   // Setup WebSocket for real-time broadcasting
@@ -166,20 +152,6 @@ export default function HostDashboard() {
           return [...prev, { ...newSubmission, timestamp: newSubmission.timestamp || Date.now() }];
         });
         
-        // Play notification sound if enabled
-        if (notificationEnabled && audioRef.current) {
-          audioRef.current.play().catch(() => {});
-        }
-      } else if (message.event === "message") {
-        // Add new chat message
-        const newMessage = message.data?.message || message.data;
-        if (newMessage) {
-          setMessages(prev => {
-            const exists = prev.some(m => m.id === newMessage.id);
-            if (exists) return prev;
-            return [...prev, newMessage];
-          });
-        }
       } else if (message.event === "session-update") {
         // Handle session updates from other clients
         if (message.data?.session) {
@@ -214,10 +186,6 @@ export default function HostDashboard() {
               console.log("Restoring", data.submissions.length, "submissions");
               setSubmissions(data.submissions);
             }
-            if (data.messages && data.messages.length > 0) {
-              console.log("Restoring", data.messages.length, "messages");
-              setMessages(data.messages);
-            }
             // Enable sync after loading is complete
             sessionSyncRef.current = true;
           } else {
@@ -237,7 +205,7 @@ export default function HostDashboard() {
     }
   }, [session, isAuthenticated]);
 
-  // Load submissions and messages from server when session loads
+  // Load submissions from server when session loads
   useEffect(() => {
     if (session?.id && submissions.length === 0) {
       postAPI("/api/submissions/list", { sessionId: session.id })
@@ -247,37 +215,6 @@ export default function HostDashboard() {
         .catch(err => console.error("Failed to load submissions:", err));
     }
   }, [session?.id]);
-
-  useEffect(() => {
-    const handleClickOutside = (event: MouseEvent) => {
-      if (settingsRef.current && !settingsRef.current.contains(event.target as Node)) {
-        setShowSettings(false);
-      }
-    };
-
-    if (showSettings) {
-      document.addEventListener("mousedown", handleClickOutside);
-    }
-    return () => {
-      document.removeEventListener("mousedown", handleClickOutside);
-    };
-  }, [showSettings]);
-
-  useEffect(() => {
-    if (autoScroll && chatEndRef.current) {
-      chatEndRef.current.scrollIntoView({ behavior: "smooth" });
-    }
-  }, [messages, autoScroll]);
-
-  const handleChatScroll = (e: React.UIEvent<HTMLDivElement>) => {
-    // Autoscroll disabled per user request
-  };
-
-  const notificationSounds = [
-    { id: "classic", name: "Classic Ping", url: "https://assets.mixkit.co/active_storage/sfx/2354/2354-preview.mp3" },
-    { id: "modern", name: "Modern Pop", url: "https://assets.mixkit.co/active_storage/sfx/2358/2358-preview.mp3" },
-    { id: "soft", name: "Soft Chime", url: "https://assets.mixkit.co/active_storage/sfx/2359/2359-preview.mp3" }
-  ];
 
   // Derived Values
   /**
@@ -413,25 +350,6 @@ export default function HostDashboard() {
     }
   };
 
-  const sendMessage = (content: string, senderPhoto?: string) => {
-    const newMessage = {
-      id: Math.random().toString(36).substr(2, 9),
-      sessionId: session?.id,
-      senderId: "host",
-      senderName: hostName,
-      senderPhoto: senderPhoto || null,
-      content,
-      timestamp: new Date().toISOString(),
-    };
-    setMessages([...messages, newMessage]);
-    // Broadcast message to all connected clients
-    wsSend("message", { message: newMessage });
-    // Persist to server
-    if (session?.id) {
-      postAPI("/api/chat", newMessage).catch(err => console.error("Failed to save message:", err));
-    }
-  };
-
   const startSession = (hostName: string, formSchema: FormField[], startTime: number, lateThreshold: number, options: any) => {
     const sessionId = Math.random().toString(36).substr(2, 9);
     const newSession = {
@@ -514,7 +432,6 @@ export default function HostDashboard() {
     // Clear local state
     setSession(null);
     setSubmissions([]);
-    setMessages([]);
     
     // Broadcast to clients
     wsSend("session-update", { session: null, event: "stopped" });
@@ -680,8 +597,6 @@ export default function HostDashboard() {
       reader.readAsDataURL(file);
     }
   };
-
-  const handleSendChat = () => { if (!chatInput.trim()) return; sendMessage(chatInput, hostPhoto || undefined); setChatInput(""); };
 
   const handleStop = () => {
     // TODO: Save session history to server API
@@ -1196,7 +1111,7 @@ export default function HostDashboard() {
             </div>
           </TabsContent>
           <TabsContent value="live" className="grid lg:grid-cols-12 gap-6">
-            <div className="lg:col-span-8"><Card className="border-none shadow-xl overflow-hidden bg-card/80 backdrop-blur-md"><div className="p-4 border-b bg-muted/30 flex items-center justify-between"><h3 className="text-sm font-black uppercase flex items-center gap-2"><Activity className="w-4 h-4 text-primary" /> Live Feed</h3><span className="px-2 py-1 rounded-md bg-primary/10 text-primary text-[10px] font-black uppercase">Active</span></div><div className="overflow-x-auto"><table className="w-full text-left border-collapse">                  <thead className="bg-muted/50 border-b">
+            <div className="lg:col-span-12"><Card className="border-none shadow-xl overflow-hidden bg-card/80 backdrop-blur-md"><div className="p-4 border-b bg-muted/30 flex items-center justify-between"><h3 className="text-sm font-black uppercase flex items-center gap-2"><Activity className="w-4 h-4 text-primary" /> Live Feed</h3><span className="px-2 py-1 rounded-md bg-primary/10 text-primary text-[10px] font-black uppercase">Active</span></div><div className="overflow-x-auto"><table className="w-full text-left border-collapse">                  <thead className="bg-muted/50 border-b">
                     <tr>
                       <th className="p-4 text-[10px] font-black uppercase text-muted-foreground">Participant</th>
                       {session.formSchema.map((field: FormField) => (
@@ -1250,151 +1165,6 @@ export default function HostDashboard() {
                       );
                     })}
                   </tbody></table></div></Card></div>
-            <div className="lg:col-span-4 h-full">
-              <Card className="flex flex-col min-h-[300px] max-h-[600px] p-6 border-none shadow-2xl bg-card/80 backdrop-blur-xl rounded-[2.5rem] overflow-hidden transition-all duration-300">
-                <div className="flex items-center gap-4 mb-6 pb-4 border-b">
-                  <div className="w-12 h-12 bg-primary/10 rounded-2xl flex items-center justify-center">
-                    <MessageSquare className="w-6 h-6 text-primary" />
-                  </div>
-                  <div className="flex items-center justify-between flex-1 pr-2">
-                    <div>
-                      <h3 className="font-black tracking-tight">Session Chat</h3>
-                      <p className="text-[10px] text-muted-foreground uppercase font-bold tracking-widest text-left">Live Discussion</p>
-                    </div>
-                    
-                    <div className="relative">
-                      <Button 
-                        variant="ghost" 
-                        size="icon" 
-                        onClick={() => setShowSettings(!showSettings)}
-                        className={cn("h-10 w-10 rounded-xl transition-all", showSettings ? "bg-primary/10 text-primary" : "text-muted-foreground hover:bg-muted")}
-                      >
-                        <Activity className="w-5 h-5" />
-                      </Button>
-
-                      <AnimatePresence>
-                        {showSettings && (
-                          <motion.div 
-                            ref={settingsRef}
-                            initial={{ opacity: 0, scale: 0.9, y: 10 }}
-                            animate={{ opacity: 1, scale: 1, y: 0 }}
-                            exit={{ opacity: 0, scale: 0.9, y: 10 }}
-                            className="absolute top-full right-0 mt-2 w-64 p-5 bg-card border shadow-2xl rounded-3xl z-[100] space-y-4 text-left"
-                          >
-                            <div className="space-y-3">
-                              <Label className="text-[10px] font-black uppercase tracking-widest opacity-50">Notification Sound</Label>
-                              <div className="grid grid-cols-1 gap-1.5">
-                                {notificationSounds.map((sound) => (
-                                  <button
-                                    key={sound.id}
-                                    onClick={() => {
-                                      setSelectedSound(sound.id);
-                                      const preview = new Audio(sound.url);
-                                      preview.volume = chatVolume;
-                                      preview.play().catch(() => {});
-                                    }}
-                                    className={cn(
-                                      "w-full px-3 py-2.5 rounded-xl text-left text-xs font-bold transition-all flex items-center justify-between",
-                                      selectedSound === sound.id ? "bg-primary text-primary-foreground shadow-lg" : "hover:bg-muted"
-                                    )}
-                                  >
-                                    {sound.name}
-                                  </button>
-                                ))}
-                              </div>
-                            </div>
-
-                            <div className="space-y-3 pt-2 border-t border-dashed">
-                              <div className="flex items-center justify-between">
-                                <Label className="text-[10px] font-black uppercase tracking-widest opacity-50">Volume</Label>
-                                <span className="text-[10px] font-black font-mono">{Math.round(chatVolume * 100)}%</span>
-                              </div>
-                              <Progress value={chatVolume * 100} className="h-1.5" />
-                            </div>
-                          </motion.div>
-                        )}
-                      </AnimatePresence>
-                    </div>
-                  </div>
-                </div>
-                <div className="flex-1 overflow-y-auto pr-4" onScroll={handleChatScroll} ref={chatEndRef}>
-                  <div className="space-y-6">
-                    {messages.map((msg, i) => (
-                      <div key={i} className={cn("flex gap-3", msg.senderId === 'host' ? "flex-row-reverse" : "flex-row")}>
-                        <div className="w-8 h-8 rounded-xl overflow-hidden shrink-0 border-2 border-background shadow-sm mt-6">
-                          {msg.senderId === 'host' ? (
-                            hostPhoto ? (
-                              <img src={hostPhoto} alt={msg.senderName} className="w-full h-full object-cover" />
-                            ) : (
-                              <div className="w-full h-full bg-primary/10 flex items-center justify-center text-[10px] font-black text-primary">
-                                {msg.senderName.charAt(0)}
-                              </div>
-                            )
-                          ) : msg.senderPhoto ? (
-                            <img src={msg.senderPhoto} alt={msg.senderName} className="w-full h-full object-cover" />
-                          ) : (
-                            <div className="w-full h-full bg-muted flex items-center justify-center text-[10px] font-black text-muted-foreground">
-                              {msg.senderName.charAt(0)}
-                            </div>
-                          )}
-                        </div>
-                        <div className={cn("flex flex-col gap-1.5 max-w-[85%]", msg.senderId === 'host' ? "items-end" : "items-start")}>
-                          <div className="flex items-center gap-2 px-1">
-                            <span className="text-[10px] font-black text-muted-foreground uppercase tracking-wider">{msg.senderName}</span>
-                            <span className="text-[8px] text-muted-foreground/40 font-bold">{format(msg.timestamp, "HH:mm")}</span>
-                          </div>
-                          <div className={cn("px-5 py-3 rounded-2xl text-sm font-medium shadow-sm relative group/msg transition-all duration-500", msg.senderId === 'host' ? "bg-primary text-primary-foreground rounded-tr-none" : "bg-muted rounded-tl-none")}>
-                            {msg.content.startsWith("[Reply to") ? (
-                              <div className="mb-2 pb-2 border-b border-current/20 opacity-80 text-[11px] italic text-left">
-                                {msg.content.split("]")[0].replace("[", "")}
-                              </div>
-                            ) : null}
-                            {msg.content.startsWith("[Reply to") ? msg.content.split("]").slice(1).join("]").trim() : msg.content}
-                            
-                            <Button
-                              variant="ghost"
-                              size="icon"
-                              onClick={() => setReplyTo(msg)}
-                              className={cn(
-                                "absolute top-1/2 -translate-y-1/2 opacity-0 group-hover/msg:opacity-100 transition-opacity h-8 w-8 rounded-full bg-background border shadow-sm z-10",
-                                msg.senderId === 'host' ? "-left-10" : "-right-10"
-                              )}
-                            >
-                              <MessageSquare className="w-4 h-4 text-foreground" />
-                            </Button>
-                          </div>
-                        </div>
-                      </div>
-                    ))}
-                    <div ref={chatEndRef} />
-                  </div>
-                </div>
-                <div className="mt-6 pt-4 border-t space-y-3">
-                  {replyTo && (
-                    <div className="flex items-center justify-between px-4 py-2 bg-muted/50 rounded-xl text-xs">
-                      <div className="flex items-center gap-2 text-muted-foreground truncate">
-                        <MessageSquare className="w-3 h-3" />
-                        <span>Replying to <span className="font-bold">{replyTo.senderName}</span></span>
-                        <span className="opacity-60 truncate">"{replyTo.content}"</span>
-                      </div>
-                      <Button variant="ghost" size="icon" onClick={() => setReplyTo(null)} className="h-6 w-6"><X className="w-3 h-3" /></Button>
-                    </div>
-                  )}
-                  <div className="flex gap-2">
-                    <Input
-                      value={chatInput}
-                      onChange={(e) => setChatInput(e.target.value)}
-                      onKeyPress={(e) => e.key === "Enter" && handleSendChat()}
-                      placeholder={replyTo ? "Type your reply..." : "Type a message..."}
-                      className="h-12 bg-muted/50 border-none rounded-2xl font-medium px-5"
-                    />
-                    <Button onClick={handleSendChat} size="icon" className="h-12 w-12 rounded-2xl shadow-lg shadow-primary/20 shrink-0">
-                      <Send className="w-5 h-5" />
-                    </Button>
-                  </div>
-                </div>
-              </Card>
-            </div>
           </TabsContent>
         </Tabs>
       </main>

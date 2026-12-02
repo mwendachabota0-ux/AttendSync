@@ -1,5 +1,5 @@
 {
-  "name": "rest-express",
+  "name": "attendsync",
   "version": "1.0.0",
   "type": "module",
   "license": "MIT",
@@ -11,9 +11,7 @@
     "start": "cross-env NODE_ENV=production node dist/index.cjs",
     "check": "tsc",
     "db:push": "drizzle-kit push",
-    "gen:certs": "node generate-cert.js",
-    "migrate:supabase": "tsx UPGRADE/migrate-supabase.ts",
-    "test:supabase": "tsx UPGRADE/test-supabase.ts"
+    "gen:certs": "node generate-cert.js"
   },
   "dependencies": {
     "@hookform/resolvers": "^3.10.0",

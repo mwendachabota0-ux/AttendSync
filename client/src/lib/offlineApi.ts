@@ -5,8 +5,6 @@ import {
   getActiveSessions,
   saveSubmission,
   getSubmissionsBySession,
-  saveChatMessage,
-  getChatMessagesBySession,
   saveFaceProfile,
   getFaceProfile,
   getAllFaceProfiles,
@@ -22,7 +20,6 @@ type OptimisticCallback<T> = (data: T) => void;
 const optimisticCallbacks = {
   onSessionCreated: [] as OptimisticCallback<any>[],
   onSubmissionCreated: [] as OptimisticCallback<any>[],
-  onChatSent: [] as OptimisticCallback<any>[],
   onFaceEnrolled: [] as OptimisticCallback<any>[],
 };
 
@@ -193,53 +190,6 @@ export const offlineSubmissionApi = {
       async () => {
         const submissions = await getSubmissionsBySession(sessionId);
         return { submissions };
-      }
-    );
-  },
-};
-
-// Chat API with offline support
-export const offlineChatApi = {
-  async send(messageData: any) {
-    const message = {
-      ...messageData,
-      id: messageData.id || crypto.randomUUID(),
-      timestamp: new Date().toISOString(),
-      synced: false,
-    };
-
-    // Trigger optimistic callbacks immediately
-    optimisticCallbacks.onChatSent.forEach(cb => cb(message));
-
-    // Save locally first
-    await saveChatMessage(message);
-
-    // Try to sync if online
-    if (isOnline()) {
-      try {
-        await fetch(`${API_BASE_URL}/api/chat`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(message),
-        });
-      } catch (error) {
-        console.log('Failed to sync chat message, will retry later');
-        await addToSyncQueue('chat', 'create', message);
-      }
-    } else {
-      await addToSyncQueue('chat', 'create', message);
-    }
-
-    return message;
-  },
-
-  async getBySession(sessionId: string) {
-    return apiCall(
-      `/api/chat/${sessionId}`,
-      { method: 'GET' },
-      async () => {
-        const messages = await getChatMessagesBySession(sessionId);
-        return { messages };
       }
     );
   },

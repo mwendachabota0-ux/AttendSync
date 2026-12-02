@@ -222,37 +222,6 @@ export class SupabaseStorage {
     return data;
   }
 
-  // --- Chat Messages ---
-  async insertChatMessage(message: any) {
-    const { data, error } = await this.supabase
-      .from('chat_messages')
-      .insert({
-        id: message.id,
-        session_id: message.sessionId,
-        sender_id: message.senderId,
-        sender_name: message.senderName,
-        sender_photo: message.senderPhoto,
-        content: message.content,
-        timestamp: message.timestamp,
-      })
-      .select()
-      .single();
-
-    if (error) throw error;
-    return data;
-  }
-
-  async getChatMessages(sessionId: string) {
-    const { data, error } = await this.supabase
-      .from('chat_messages')
-      .select('*')
-      .eq('session_id', sessionId)
-      .order('created_at', { ascending: true });
-
-    if (error) throw error;
-    return data || [];
-  }
-
   // --- Face Recognition ---
   async upsertFaceProfile(profile: any) {
     const { data, error } = await this.supabase
