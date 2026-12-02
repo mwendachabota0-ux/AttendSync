@@ -1,0 +1,4 @@
+- [AttendSync package setup](attendsync-package-setup.md) — use pnpm in Replit; the uploaded npm lockfile is stale.
+- [AttendSync interface-first scope](attendsync-interface-first.md) — prioritize getting the interface right before rebuilding backend behavior.
+- [AttendSync preview CORS](attendsync-preview-cors.md) — allow the exact Replit dev origin for Vite modules; keep development access separate from production.
+- [AttendSync product intent](attendsync-product-intent.md) — recurring-class check-in, face matching, attendance/punctuality reports, and exports; messaging is out of the current rebuild.
