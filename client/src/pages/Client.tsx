@@ -1,350 +1,250 @@
-import { FormEvent, useCallback, useEffect, useState } from "react";
-import { AlertCircle, ArrowLeft, CalendarDays, Check, CheckCircle2, Clock3, LoaderCircle, QrCode, RefreshCw, Send } from "lucide-react";
-import { Link } from "wouter";
+import { FormEvent, useCallback, useEffect, useMemo, useState } from "react";
 import { AttendSyncFrame } from "@/components/AttendSyncFrame";
 import { useServerAPI } from "@/hooks/use-server-api";
-import { SessionRecord, makeId, readAttendeeRegistration, saveAttendeeRegistration } from "@/lib/attendsync-local";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
-import { getCheckinStatus, getCheckinTimestamp } from "@/lib/attendance";
+import { Check, CircleAlert, Loader2, RefreshCw, Send } from "lucide-react";
+import type { SessionField } from "@/lib/session-types";
 
-type CheckinRecord = {
+type PublicSession = {
   id: string;
-  clientName?: string;
-  timestamp?: number | string;
-  status?: string;
-  participantId?: string;
+  name: string;
+  description?: string;
+  location?: string;
+  formFields: SessionField[];
+  joinCode?: string;
+  rotatingCodeEnabled?: boolean;
 };
+type PublicMeeting = { id: string; title?: string; startsAt: string; status?: "active" | "paused" | "completed" };
+type PublicRosterAttendee = { id: string; name: string; status: string; visibleFields?: Record<string, unknown> };
+type FileAnswer = { name: string; size: number; type: string; lastModified: number; preview?: string };
+
+function attendeeKeyFor(sessionId: string) {
+  const storageKey = `attendsync:attendee-key:${sessionId}`;
+  let key = window.localStorage.getItem(storageKey);
+  if (!key) {
+    key = typeof crypto !== "undefined" && "randomUUID" in crypto ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    window.localStorage.setItem(storageKey, key);
+  }
+  return key;
+}
 
 export default function ClientView() {
-  const { get: apiGet, post: apiPost } = useServerAPI();
-  const requestedSessionId = new URLSearchParams(window.location.search).get("session") || "";
-  const [activeSession, setActiveSession] = useState<SessionRecord | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState("");
-  const [code, setCode] = useState(requestedSessionId);
-  const [selected, setSelected] = useState(false);
+  const { get, post } = useServerAPI();
+  const initialSessionId = new URLSearchParams(window.location.search).get("session")?.trim() || "";
+  const [session, setSession] = useState<PublicSession | null>(null);
+  const [meeting, setMeeting] = useState<PublicMeeting | null>(null);
+  const [sessionCode, setSessionCode] = useState("");
   const [name, setName] = useState("");
-  const [identifier, setIdentifier] = useState("");
-  const [savedForSeries, setSavedForSeries] = useState(false);
-  const [editingDetails, setEditingDetails] = useState(false);
-  const [localProfileMessage, setLocalProfileMessage] = useState("");
-  const [submitting, setSubmitting] = useState(false);
-  const [verifying, setVerifying] = useState(false);
-  const [checkin, setCheckin] = useState<CheckinRecord | null>(null);
-  const [checkinTime, setCheckinTime] = useState("");
-  const [correctionReason, setCorrectionReason] = useState("");
-  const [correctionSaved, setCorrectionSaved] = useState(false);
-  const [showAbsenceForm, setShowAbsenceForm] = useState(false);
-  const [absenceParticipantName, setAbsenceParticipantName] = useState("");
-  const [absenceIdentifier, setAbsenceIdentifier] = useState("");
-  const [absenceReporterName, setAbsenceReporterName] = useState("");
+  const [responses, setResponses] = useState<Record<string, unknown>>({});
+  const [meetingResponses, setMeetingResponses] = useState<Record<string, unknown>>({});
+  const [fileAnswers, setFileAnswers] = useState<Record<string, FileAnswer>>({});
+  const [attendee, setAttendee] = useState<{ id?: string; name: string } | null>(null);
+  const [checkin, setCheckin] = useState<{ status?: string; checkedInAt?: string } | null>(null);
+  const [roster, setRoster] = useState<PublicRosterAttendee[]>([]);
+  const [absenceTarget, setAbsenceTarget] = useState("");
   const [absenceReason, setAbsenceReason] = useState("");
-  const [absenceSaved, setAbsenceSaved] = useState(false);
-  const [absenceSubmitting, setAbsenceSubmitting] = useState(false);
-  const [clientId] = useState(() => makeId());
+  const [absenceSent, setAbsenceSent] = useState(false);
+  const [loading, setLoading] = useState(Boolean(initialSessionId));
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
 
-  const loadActiveSession = useCallback(async () => {
-    setLoading(true);
+  const fields = useMemo(() => session?.formFields || [], [session?.formFields]);
+  const registrationFields = fields.filter(field => field.frequency === "registration");
+  const meetingFields = fields.filter(field => field.frequency === "each_meeting");
+
+  const loadPublicSession = useCallback(async (id: string, silent = false) => {
+    if (!id.trim()) return;
+    if (!silent) setLoading(true);
     setError("");
     try {
-      if (!requestedSessionId) {
-        setActiveSession(null);
-        return;
-      }
-      const response = await apiGet(`/api/sessions/public/${encodeURIComponent(requestedSessionId)}`);
-      const session = response?.session as SessionRecord | null;
-      setActiveSession(session || null);
-      if (requestedSessionId && !session) {
-        setError("This session link is no longer active. Ask the host for the current link.");
-      } else if (session?.status === "completed") {
-        setSelected(true);
-      }
+      const result = await get(`/api/core/public/sessions/${encodeURIComponent(id.trim())}`);
+      if (!result?.session) throw new Error("Session not found. Check the link or code with the host.");
+      setSession(result.session as PublicSession);
+      setMeeting(result.activeMeeting as PublicMeeting | null);
+      setSessionCode(id.trim());
+      setAttendee(null);
+      setCheckin(null);
+      setRoster([]);
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "We could not check for an active session.");
-      setActiveSession(null);
+      setSession(null);
+      setMeeting(null);
+      setError(cause instanceof Error ? cause.message : "This session could not be opened.");
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
-  }, [apiGet, requestedSessionId]);
-
-  useEffect(() => { void loadActiveSession(); }, [loadActiveSession]);
+  }, [get]);
 
   useEffect(() => {
-    if (!selected || !activeSession?.classId) return;
-    const saved = readAttendeeRegistration(activeSession.classId);
-    setName(saved?.name || "");
-    setIdentifier(saved?.identifier || "");
-    setSavedForSeries(!!saved);
-    setEditingDetails(false);
-    setLocalProfileMessage("");
-  }, [selected, activeSession?.classId]);
+    if (initialSessionId) void loadPublicSession(initialSessionId);
+  }, [initialSessionId, loadPublicSession]);
 
-  const isRequestedMatch = !requestedSessionId || activeSession?.id === requestedSessionId;
-  const hasClearSessionIdentity = Boolean(activeSession?.title?.trim() && activeSession?.className?.trim());
-  const sessionTitle = activeSession?.title?.trim() || "Session details unavailable";
-  const sessionClassName = activeSession?.className?.trim() || "Class or event not specified";
-  const canJoin = !!activeSession && hasClearSessionIdentity && isRequestedMatch && ["active", "paused"].includes(activeSession.status);
-  const recordedStatus = checkin && activeSession ? getCheckinStatus(checkin, activeSession) : null;
-  const verifyCode = async () => {
-    const value = code.trim().toLowerCase();
-    if (!value) return;
-    setVerifying(true);
+  const loadRoster = useCallback(async () => {
+    if (!session || !meeting) return;
     try {
-      let session = activeSession;
-      if (requestedSessionId) {
-        const valid = session && session.id === requestedSessionId && session.id.toLowerCase() === value;
-        if (!valid) throw new Error("That session link does not match. Open the link the host shared.");
-      } else {
-        const result = await apiPost("/api/sessions/join", { code: value });
-        session = result?.session as SessionRecord || null;
-        setActiveSession(session);
-      }
-      if (!session || !session.title?.trim() || !session.className?.trim()) {
-        throw new Error("The host has not provided both a class and meeting name. Do not enter your details until the session is clearly identified.");
-      }
-      setError("");
-      setSelected(true);
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "That code could not be verified. Check it with the host.");
-    } finally {
-      setVerifying(false);
+      const key = attendeeKeyFor(session.id);
+      const result = await get(`/api/core/public/meetings/${encodeURIComponent(meeting.id)}/roster?attendeeKey=${encodeURIComponent(key)}`);
+      setRoster(Array.isArray(result?.attendees) ? result.attendees : []);
+    } catch {
+      // Roster visibility is optional until the attendee has a recorded check-in.
     }
+  }, [get, meeting, session]);
+
+  useEffect(() => {
+    if (checkin) void loadRoster();
+  }, [checkin, loadRoster]);
+
+  useEffect(() => {
+    if (!checkin || !meeting || !session) return;
+    const timer = window.setInterval(() => { void loadRoster(); }, 15000);
+    return () => window.clearInterval(timer);
+  }, [checkin, loadRoster, meeting, session]);
+
+  const updateAnswer = (field: SessionField, value: unknown) => {
+    const update = field.frequency === "registration" ? setResponses : setMeetingResponses;
+    update(current => ({ ...current, [field.id]: value }));
+  };
+
+  const renderField = (field: SessionField, index: number) => {
+    const answers = field.frequency === "registration" ? responses : meetingResponses;
+    const value = answers[field.id];
+    const id = `answer-${field.id}`;
+    if (field.type === "text") return <div key={field.id} className="space-y-2">
+      <Label htmlFor={id}>{field.label}{field.required ? " *" : ""}</Label>
+      <Input id={id} value={typeof value === "string" ? value : ""} onChange={event => updateAnswer(field, event.target.value)} required={field.required} data-testid={`input-answer-${index}`} />
+      {field.identity && <p className="text-xs text-muted-foreground">This text can help find your registration on another device. It is not biometric identification.</p>}
+    </div>;
+    const answer = fileAnswers[field.id];
+    return <div key={field.id} className="space-y-2">
+      <Label htmlFor={id}>{field.label}{field.required ? " *" : ""}</Label>
+      <Input id={id} type="file" accept={field.type === "image" ? "image/*" : field.type === "audio" ? "audio/*" : "video/*"} required={field.required} onChange={event => {
+        const file = event.target.files?.[0];
+        if (!file) {
+          setFileAnswers(current => { const next = { ...current }; delete next[field.id]; return next; });
+          updateAnswer(field, "");
+          return;
+        }
+        const preview = field.type === "image" ? URL.createObjectURL(file) : undefined;
+        const metadata: FileAnswer = { name: file.name, size: file.size, type: file.type, lastModified: file.lastModified, preview };
+        setFileAnswers(current => ({ ...current, [field.id]: metadata }));
+        updateAnswer(field, { name: file.name, size: file.size, type: file.type, lastModified: file.lastModified });
+      }} data-testid={`input-answer-file-${index}`} />
+      {answer && <p className="text-xs text-muted-foreground" data-testid={`text-file-answer-${index}`}>Selected: {answer.name} · {Math.ceil(answer.size / 1024)} KB. This file is not uploaded.</p>}
+      {answer?.preview && <img src={answer.preview} alt={`Local preview for ${field.label}`} className="max-h-40 rounded-md border border-border object-contain" />}
+      <p className="text-xs text-muted-foreground">File selection is local only. Upload is not available yet.</p>
+    </div>;
   };
 
   const submitCheckin = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (!activeSession || !name.trim()) return;
+    if (!session || !meeting) return;
     setSubmitting(true);
     setError("");
-    const submittedAt = Date.now();
-    const previousRegistration = activeSession.classId ? readAttendeeRegistration(activeSession.classId) : undefined;
     try {
-      const result = await apiPost("/api/checkins", {
-        sessionId: activeSession.id,
-        clientId,
-        participantId: previousRegistration?.id,
-        clientName: name.trim(),
-        timestamp: submittedAt,
-        data: { Name: name.trim(), Identifier: identifier.trim() },
-        status: "present",
-      }) as CheckinRecord;
-      const time = result?.timestamp || submittedAt;
-      setCheckin(result || { id: clientId, clientName: name.trim(), timestamp: time, status: "present" });
-      setCheckinTime(new Date(getCheckinTimestamp(time) ?? submittedAt).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }));
-      if (activeSession.classId) {
-        try {
-          saveAttendeeRegistration({ id: result?.participantId || previousRegistration?.id || "", classId: activeSession.classId, name: name.trim(), identifier: identifier.trim(), registeredAt: previousRegistration?.registeredAt || new Date().toISOString() });
-          setSavedForSeries(true);
-          setEditingDetails(false);
-        } catch {
-          setLocalProfileMessage("Check-in recorded. This browser could not save your details for the next session.");
-        }
-      }
+      const key = attendeeKeyFor(session.id);
+      const identityField = fields.find(field => field.identity && field.type === "text");
+      const identityValue = identityField ? responses[identityField.id] : undefined;
+      const result = await post(`/api/core/public/sessions/${encodeURIComponent(session.id)}/checkin`, {
+        meetingId: meeting.id,
+        attendeeKey: key,
+        name: name.trim(),
+        identifier: typeof identityValue === "string" ? identityValue : undefined,
+        responses,
+        meetingResponses,
+        roomCode: undefined,
+      });
+      setAttendee({ id: result?.attendee?.id, name: result?.attendee?.name || name.trim() });
+      setCheckin(result?.checkin || {});
+      setNotice("Check-in recorded.");
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "Your check-in was not recorded. Please try again.");
+      setError(cause instanceof Error ? cause.message : "Check-in could not be recorded. Try again.");
     } finally {
       setSubmitting(false);
     }
   };
 
-  const sendCorrectionRequest = async (event: FormEvent<HTMLFormElement>) => {
+  const reportAbsence = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (!activeSession || !correctionReason.trim() || !checkin) return;
+    if (!session || !meeting || !absenceTarget) return;
+    setSubmitting(true);
+    setError("");
     try {
-      await apiPost("/api/correction-requests", {
-        sessionId: activeSession.id,
-        checkinId: checkin.id,
-        submittedByName: name.trim(),
-        reason: correctionReason.trim(),
+      await post(`/api/core/public/meetings/${encodeURIComponent(meeting.id)}/absence-reports`, {
+        attendeeKey: attendeeKeyFor(session.id),
+        targetAttendeeId: absenceTarget,
+        reason: absenceReason.trim(),
       });
-      setCorrectionSaved(true);
-      setCorrectionReason("");
-      setError("");
+      setAbsenceSent(true);
+      setAbsenceReason("");
+      setNotice("Absence report sent to the host.");
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "The correction request could not be sent.");
+      setError(cause instanceof Error ? cause.message : "Absence report could not be sent.");
+    } finally {
+      setSubmitting(false);
     }
   };
 
-  const sendAbsenceRequest = async (event: FormEvent<HTMLFormElement>) => {
+  const loadByCode = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (!activeSession || !absenceParticipantName.trim() || !absenceReason.trim()) return;
-    setAbsenceSubmitting(true);
-    setError("");
-    try {
-      await apiPost("/api/correction-requests", {
-        sessionId: activeSession.id,
-        participantName: absenceParticipantName.trim(),
-        identifier: absenceIdentifier.trim(),
-        submittedByName: absenceReporterName.trim() || absenceParticipantName.trim(),
-        reason: absenceReason.trim(),
-      });
-      setAbsenceSaved(true);
-      setAbsenceReason("");
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "The absence note could not be sent.");
-    } finally {
-      setAbsenceSubmitting(false);
-    }
+    await loadPublicSession(sessionCode);
   };
 
   return (
     <AttendSyncFrame>
-      <main className="mx-auto max-w-4xl px-4 py-6 sm:px-7 sm:py-10">
-        <Link href="/" className="mb-5 inline-flex min-h-9 items-center gap-2 text-xs font-bold text-muted-foreground transition hover:text-foreground" data-testid="link-attendee-back"><ArrowLeft className="h-4 w-4" /> Overview</Link>
-        <div className="mb-5 flex flex-col justify-between gap-4 sm:flex-row sm:items-end">
-          <div>
-            <p className="font-data text-[9px] uppercase tracking-[.18em] text-primary">Attendee register / account-free</p>
-            <h1 className="mt-2 font-display text-4xl font-extrabold tracking-[-.065em] sm:text-5xl">Join the right session.</h1>
-            <p className="mt-2 max-w-xl text-sm leading-6 text-muted-foreground">Check the class and meeting first. Then add the details your host uses on the register.</p>
-          </div>
-          <div className="flex items-center gap-2 self-start rounded-xl border border-border bg-card px-3 py-2 text-[11px] font-semibold text-muted-foreground sm:self-auto">
-            <QrCode className="h-4 w-4 text-primary" /> Short code or session link
-          </div>
-        </div>
+      <main className="mx-auto max-w-xl px-4 py-7 sm:px-7 sm:py-10">
+        <header className="mb-6">
+          <p className="text-sm font-semibold text-primary">Attendee check-in</p>
+          <h1 className="mt-1 font-display text-3xl font-bold tracking-tight">Join a session</h1>
+          <p className="mt-2 text-sm leading-6 text-muted-foreground">No account needed. Check the session, then enter your name.</p>
+        </header>
+        {error && <div role="alert" className="mb-4 flex items-start gap-2 rounded-md border border-destructive/30 bg-destructive/5 p-3 text-sm text-destructive" data-testid="status-client-error"><CircleAlert className="mt-0.5 h-4 w-4 shrink-0" /><span>{error}</span><button onClick={() => setError("")} className="ml-auto underline" data-testid="button-dismiss-client-error">Dismiss</button></div>}
+        {notice && <p role="status" className="mb-4 rounded-md border border-primary/20 bg-primary/5 px-3 py-2 text-sm text-primary" data-testid="status-client-notice">{notice}</p>}
 
-        <div className="overflow-hidden rounded-[1.6rem] border border-border bg-card shadow-[0_22px_70px_hsl(var(--foreground)/.06)]">
-          <div className="flex items-center gap-2 border-b border-border bg-secondary/35 px-5 py-4 sm:px-7">
-            {[["01", "Find"], ["02", "Confirm"], ["03", "Recorded"]].map(([number, label], index) => {
-              const currentStep = checkin ? 2 : selected ? 1 : 0;
-              const complete = index < currentStep;
-              const current = index === currentStep;
-              return <div key={number} className="flex flex-1 items-center gap-2" data-testid={`step-attendee-${number}`}>
-                <span className={`grid h-7 w-7 shrink-0 place-items-center rounded-full font-data text-[9px] ${current ? "bg-primary text-primary-foreground" : complete ? "bg-primary/15 text-primary" : "bg-background text-muted-foreground"}`}>{complete ? <Check className="h-3.5 w-3.5" /> : number}</span>
-                <span className={`text-[10px] font-bold sm:text-xs ${current ? "text-foreground" : "text-muted-foreground"}`}>{label}</span>
-                {index < 2 && <span className="ml-auto h-px flex-1 bg-border" aria-hidden="true" />}
-              </div>;
-            })}
-          </div>
+        {loading ? <section className="space-y-3 rounded-lg border border-border bg-card p-5" role="status" data-testid="loading-public-session"><div className="h-4 w-1/3 animate-pulse rounded bg-muted" /><div className="h-8 w-2/3 animate-pulse rounded bg-muted" /><div className="h-24 animate-pulse rounded bg-muted" /><span className="sr-only">Loading session</span></section> : !session ? (
+          <section className="rounded-lg border border-border bg-card p-5 sm:p-6" data-testid="attendee-session-lookup">
+            <h2 className="font-display text-lg font-bold">Enter a session code</h2>
+            <p className="mt-1 text-sm text-muted-foreground">If you received a link, open it to skip this step.</p>
+            <form onSubmit={loadByCode} className="mt-4 space-y-3">
+              <div className="space-y-2"><Label htmlFor="attendee-session-code">Session code</Label><Input id="attendee-session-code" value={sessionCode} onChange={event => setSessionCode(event.target.value)} required autoCapitalize="characters" data-testid="input-attendee-session-code" /></div>
+              <Button type="submit" disabled={loading} data-testid="button-open-session-code">Continue</Button>
+            </form>
+          </section>
+        ) : <>
+          <section className="rounded-lg border border-border bg-card p-4 sm:p-5" data-testid="panel-public-session">
+            <div className="flex items-start justify-between gap-4">
+              <div><p className="text-xs font-semibold text-primary">Confirm this session</p><h2 className="mt-1 font-display text-xl font-bold" data-testid="text-public-session-name">{session.name}</h2><p className="mt-1 text-sm text-muted-foreground">{meeting ? `${meeting.title ? `${meeting.title} · ` : ""}${new Date(meeting.startsAt).toLocaleString([], { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}` : "No current meeting"}</p>{session.location && <p className="mt-1 text-xs text-muted-foreground">{session.location}</p>}</div>
+              <Button type="button" variant="ghost" size="icon" onClick={() => void loadPublicSession(session.id, true)} aria-label="Refresh session" data-testid="button-refresh-public-session"><RefreshCw className="h-4 w-4" /></Button>
+            </div>
+            {session.description && <p className="mt-3 border-t border-border pt-3 text-sm leading-5 text-muted-foreground">{session.description}</p>}
+            {!meeting && <p role="status" className="mt-4 rounded-md bg-muted px-3 py-2 text-sm text-muted-foreground" data-testid="status-no-active-meeting">There is no meeting open for check-in right now.</p>}
+            {meeting?.status === "paused" && <p role="status" className="mt-4 rounded-md bg-accent/20 px-3 py-2 text-sm" data-testid="status-meeting-paused">Check-in is paused by the host.</p>}
+            {meeting?.status === "completed" && <p role="status" className="mt-4 rounded-md bg-muted px-3 py-2 text-sm text-muted-foreground" data-testid="status-meeting-completed">This meeting is complete.</p>}
+          </section>
 
-          {error && <div role="alert" data-testid="status-client-error" className="mx-5 mt-5 flex items-start gap-2 rounded-xl border border-destructive/30 bg-destructive/5 px-4 py-3 text-sm text-destructive sm:mx-7"><AlertCircle className="mt-0.5 h-4 w-4 shrink-0" /><span>{error}</span></div>}
-
-          <div className="p-5 sm:p-7">
-            {loading ? (
-              <div className="space-y-4" aria-label="Loading active session" data-testid="loading-active-session">
-                <div className="h-3 w-28 animate-pulse rounded bg-muted" />
-                <div className="h-24 animate-pulse rounded-xl bg-muted" />
-                <div className="h-11 animate-pulse rounded-lg bg-muted" />
-                <p className="sr-only">Checking for the current session…</p>
-              </div>
-            ) : checkin && activeSession ? (
-              <section data-testid="checkin-confirmation" aria-live="polite">
-                <div className="mx-auto max-w-xl text-center">
-                  <span className="mx-auto grid h-16 w-16 place-items-center rounded-full bg-primary/10 text-primary"><CheckCircle2 className="h-8 w-8" /></span>
-                  <p className="mt-5 font-data text-[9px] uppercase tracking-[.17em] text-primary">Check-in recorded</p>
-                  <h2 className="mt-2 font-display text-3xl font-extrabold tracking-[-.045em]">You’re on the register{name.split(" ")[0] ? `, ${name.split(" ")[0]}` : ""}.</h2>
-                  <p className="mt-2 text-sm text-muted-foreground">Your check-in was submitted for this meeting.</p>
-                </div>
-                <div className="mx-auto mt-6 max-w-xl overflow-hidden rounded-2xl border border-border bg-background text-left">
-                  <div className="border-b border-border px-4 py-4 sm:px-5">
-                    <p className="font-data text-[9px] uppercase tracking-[.15em] text-muted-foreground">Class / session</p>
-                    <p className="mt-1 font-display text-lg font-extrabold">{sessionTitle}</p>
-                    <p className="mt-1 text-xs text-muted-foreground">{sessionClassName} <span className="mx-1 text-accent">/</span>{new Date(activeSession.startTime).toLocaleDateString([], { weekday: "short", month: "short", day: "numeric" })}</p>
-                  </div>
-                  <div className="flex flex-wrap items-center gap-2 px-4 py-3 text-xs sm:px-5">
-                    <Clock3 className="h-4 w-4 text-primary" /><span>Recorded at</span><span className="font-data font-medium" data-testid="text-checkin-time">{checkinTime}</span>
-                    <span className={`ml-auto rounded-full px-2.5 py-1 text-[10px] font-bold ${recordedStatus === "late" ? "bg-accent/20 text-accent-foreground" : "bg-primary/10 text-primary"}`} data-testid="status-checkin-result">{recordedStatus === "late" ? "Late" : "Present"}</span>
-                  </div>
-                </div>
-                {activeSession.announcement && <aside className="mx-auto mt-4 max-w-xl rounded-xl border border-accent/30 bg-accent/10 p-4 text-left" data-testid="session-announcement"><p className="font-data text-[9px] uppercase tracking-[.14em] text-muted-foreground">One-way note from the host</p><p className="mt-1 text-sm font-semibold leading-6">{activeSession.announcement}</p></aside>}
-
-                <div className="mx-auto mt-7 max-w-xl border-t border-border pt-6 text-left">
-                  <div className="flex items-start gap-3">
-                    <span className="grid h-9 w-9 shrink-0 place-items-center rounded-lg bg-secondary text-primary"><Send className="h-4 w-4" /></span>
-                     <div><h3 className="font-display text-lg font-extrabold">Request a correction</h3><p className="mt-1 text-xs leading-5 text-muted-foreground">Send the host a note about this check-in. Your request will be attached to the session for review.</p></div>
-                  </div>
-                  {correctionSaved ? <p role="status" className="mt-4 flex items-center gap-2 rounded-lg bg-primary/10 px-3 py-3 text-sm font-semibold text-primary" data-testid="status-correction-saved"><Check className="h-4 w-4" /> Sent to the host for review.</p> :
-                    <form onSubmit={sendCorrectionRequest} className="mt-4 space-y-3" data-testid="form-correction-request">
-                      <div className="space-y-2"><Label htmlFor="correction-reason">What should be reviewed?</Label><Textarea id="correction-reason" value={correctionReason} onChange={e => setCorrectionReason(e.target.value)} required rows={3} placeholder="Describe the correction you are requesting." data-testid="input-correction-reason" /></div>
-                      <Button type="submit" variant="outline" className="min-h-10 gap-2" data-testid="button-submit-correction"><Send className="h-4 w-4" /> Send to host</Button>
-                    </form>}
-                </div>
-              </section>
-            ) : activeSession?.status === "completed" ? (
-              <section data-testid="attendee-absence">
-                <div className="mx-auto max-w-xl rounded-2xl border border-border bg-background p-5 sm:p-6">
-                  <p className="font-data text-[9px] uppercase tracking-[.16em] text-primary">Session closed</p>
-                  <h2 className="mt-2 font-display text-2xl font-extrabold">{sessionTitle}</h2>
-                  <p className="mt-1 text-sm text-muted-foreground">{sessionClassName} · {new Date(activeSession.startTime).toLocaleDateString([], { weekday: "short", month: "short", day: "numeric" })}</p>
-                  <p className="mt-3 text-sm leading-6 text-muted-foreground">Check-in has ended. You can send the host an absence explanation for review. The host decides whether to mark it excused.</p>
-                  {absenceSaved ? (
-                    <p role="status" className="mt-5 flex items-center gap-2 rounded-lg bg-primary/10 px-3 py-3 text-sm font-semibold text-primary" data-testid="status-absence-saved"><CheckCircle2 className="h-4 w-4" />Your note was sent to the host for review.</p>
-                  ) : (
-                    <form onSubmit={sendAbsenceRequest} className="mt-5 space-y-4" data-testid="form-absence-request">
-                      <div className="space-y-2"><Label htmlFor="absence-participant-name">Participant’s name</Label><Input id="absence-participant-name" autoComplete="name" value={absenceParticipantName} onChange={event => setAbsenceParticipantName(event.target.value)} required placeholder="Name on the class roster" data-testid="input-absence-participant-name" /></div>
-                      <div className="space-y-2"><Label htmlFor="absence-identifier">Roster ID <span className="font-normal text-muted-foreground">If the host assigned one</span></Label><Input id="absence-identifier" value={absenceIdentifier} onChange={event => setAbsenceIdentifier(event.target.value)} placeholder="Roster identifier" data-testid="input-absence-identifier" /></div>
-                      <div className="space-y-2"><Label htmlFor="absence-reporter-name">Your name <span className="font-normal text-muted-foreground">If you are reporting for someone else</span></Label><Input id="absence-reporter-name" value={absenceReporterName} onChange={event => setAbsenceReporterName(event.target.value)} placeholder="Leave blank if reporting for yourself" data-testid="input-absence-reporter-name" /></div>
-                      <div className="space-y-2"><Label htmlFor="absence-reason">Reason for the absence</Label><Textarea id="absence-reason" value={absenceReason} onChange={event => setAbsenceReason(event.target.value)} required maxLength={1000} rows={4} placeholder="Explain what the host should review." data-testid="input-absence-reason" /></div>
-                      <p className="text-xs leading-5 text-muted-foreground">The host will see who the note concerns, who submitted it, and the explanation. An approved excuse is recorded separately from attendance.</p>
-                      <Button type="submit" disabled={absenceSubmitting} className="min-h-11 gap-2" data-testid="button-submit-absence">{absenceSubmitting ? <LoaderCircle className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}Send to host</Button>
-                    </form>
-                  )}
-                </div>
-              </section>
-            ) : selected && activeSession ? (
-              <section data-testid="attendee-identify">
-                <div className="mb-6 rounded-2xl border border-primary/25 bg-primary/[.045] p-4 sm:p-5">
-                  <div className="flex flex-wrap items-start justify-between gap-3">
-                    <div><p className="font-data text-[9px] uppercase tracking-[.16em] text-primary">Confirm this session</p><h2 className="mt-1 font-display text-xl font-extrabold">{sessionTitle}</h2><p className="mt-1 text-sm text-muted-foreground">{sessionClassName} <span className="mx-1 text-accent">/</span>{new Date(activeSession.startTime).toLocaleString([], { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}</p></div>
-                    <span className={`rounded-full px-2.5 py-1 text-[10px] font-bold capitalize ${activeSession.status === "paused" ? "bg-accent/20 text-accent-foreground" : "bg-primary/10 text-primary"}`} data-testid="status-session-state">{activeSession.status}</span>
-                  </div>
-                  {activeSession.status === "paused" && <p className="mt-3 rounded-lg bg-accent/15 px-3 py-2 text-xs font-semibold" role="status">Check-in is paused by the host. You can confirm the session, then check in when it resumes.</p>}
-                </div>
-                {showAbsenceForm ? (
-                  <form onSubmit={sendAbsenceRequest} className="space-y-4" data-testid="form-absence-request">
-                    <div><h3 className="font-display text-lg font-extrabold">Report an absence</h3><p className="mt-1 text-xs leading-5 text-muted-foreground">Send a note now. The host can review it after the session closes.</p></div>
-                    <div className="space-y-2"><Label htmlFor="absence-participant-name">Participant’s name</Label><Input id="absence-participant-name" value={absenceParticipantName} onChange={event => setAbsenceParticipantName(event.target.value)} required placeholder="Name on the class roster" data-testid="input-absence-participant-name" /></div>
-                    <div className="space-y-2"><Label htmlFor="absence-identifier">Roster ID <span className="font-normal text-muted-foreground">If the host assigned one</span></Label><Input id="absence-identifier" value={absenceIdentifier} onChange={event => setAbsenceIdentifier(event.target.value)} placeholder="Roster identifier" data-testid="input-absence-identifier" /></div>
-                    <div className="space-y-2"><Label htmlFor="absence-reporter-name">Your name <span className="font-normal text-muted-foreground">If you are reporting for someone else</span></Label><Input id="absence-reporter-name" value={absenceReporterName} onChange={event => setAbsenceReporterName(event.target.value)} placeholder="Leave blank if reporting for yourself" data-testid="input-absence-reporter-name" /></div>
-                    <div className="space-y-2"><Label htmlFor="absence-reason">Reason for the absence</Label><Textarea id="absence-reason" value={absenceReason} onChange={event => setAbsenceReason(event.target.value)} required maxLength={1000} rows={4} placeholder="Explain what the host should review." data-testid="input-absence-reason" /></div>
-                    {absenceSaved && <p role="status" className="rounded-lg bg-primary/10 px-3 py-3 text-sm font-semibold text-primary" data-testid="status-absence-saved">Your note was sent to the host for review.</p>}
-                    <div className="flex flex-col-reverse gap-2 border-t border-border pt-4 sm:flex-row sm:items-center sm:justify-between"><Button type="button" variant="ghost" onClick={() => setShowAbsenceForm(false)} data-testid="button-back-to-checkin">Back to check-in</Button><Button type="submit" disabled={absenceSubmitting || absenceSaved} className="min-h-11 gap-2" data-testid="button-submit-absence">{absenceSubmitting ? <LoaderCircle className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}Send absence note</Button></div>
-                  </form>
-                ) : <form onSubmit={submitCheckin} className="space-y-4" data-testid="form-attendee-checkin">
-                  {savedForSeries && !editingDetails ? (
-                    <div className="flex flex-col justify-between gap-3 rounded-xl border border-primary/20 bg-primary/5 p-4 sm:flex-row sm:items-center" data-testid="saved-attendee-registration">
-                      <div><p className="font-data text-[9px] uppercase tracking-[.14em] text-primary">Saved for this class on this device</p><p className="mt-1 text-sm font-bold">{name}</p>{identifier && <p className="mt-0.5 text-xs text-muted-foreground">Roster ID · {identifier}</p>}</div>
-                      <Button type="button" size="sm" variant="outline" onClick={() => setEditingDetails(true)} data-testid="button-edit-attendee-details">Change details</Button>
-                    </div>
-                  ) : <>
-                    <div className="space-y-2"><Label htmlFor="attendee-name">Your name</Label><Input id="attendee-name" autoComplete="name" required value={name} onChange={e => setName(e.target.value)} placeholder="Name used on the class roster" data-testid="input-attendee-name" /></div>
-                  <div className="space-y-2"><Label htmlFor="attendee-identifier">Roster ID <span className="font-normal text-muted-foreground">If the host assigned one</span></Label><Input id="attendee-identifier" value={identifier} onChange={e => setIdentifier(e.target.value)} placeholder="If your host provided one" data-testid="input-attendee-identifier" /></div>
-                    <p className="text-xs leading-5 text-muted-foreground">This browser can remember your details for later sessions in this class. The host-managed roster remains unchanged.</p>
-                  </>}
-                  <p className="rounded-lg border border-border bg-background px-3 py-2.5 text-[11px] leading-5 text-muted-foreground">Your name and any roster identifier are checked against this class roster. Saved profile details stay on this device; another class uses a separate profile.</p>
-                  {localProfileMessage && <p className="rounded-lg bg-accent/15 px-3 py-2 text-xs" data-testid="status-local-profile">{localProfileMessage}</p>}
-                  <div className="flex flex-col-reverse gap-2 border-t border-border pt-4 sm:flex-row sm:items-center sm:justify-between">
-                    <Button type="button" variant="ghost" onClick={() => setSelected(false)} data-testid="button-back-to-session">Back to session</Button>
-                    <Button type="submit" disabled={submitting || activeSession.status === "paused"} className="min-h-11 gap-2" data-testid="button-submit-checkin">{submitting ? <><LoaderCircle className="h-4 w-4 animate-spin" /> Recording…</> : <><Check className="h-4 w-4" /> Check in</>}</Button>
-                  </div>
-                </form>}
-                {!showAbsenceForm && <div className="mt-5 border-t border-border pt-4"><Button type="button" variant="ghost" size="sm" onClick={() => { setAbsenceSaved(false); setShowAbsenceForm(true); }} data-testid="button-report-absence">I need to report an absence</Button></div>}
-              </section>
-            ) : (
-              <section data-testid="attendee-join">
-                <div className="mb-5 rounded-2xl border border-border bg-background p-4 sm:p-5">
-                  <p className="font-data text-[9px] uppercase tracking-[.16em] text-muted-foreground">Step 1 / Find the session</p>
-                  {activeSession && isRequestedMatch && canJoin ? (
-                    <div className="mt-3 flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
-                      <div><p className="font-display text-lg font-extrabold">{sessionTitle}</p><p className="mt-1 text-xs text-muted-foreground">{sessionClassName} <span className="mx-1 text-accent">/</span>{new Date(activeSession.startTime).toLocaleString([], { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}</p></div>
-                      <span className={`self-start rounded-full px-2.5 py-1 text-[10px] font-bold capitalize sm:self-auto ${activeSession.status === "paused" ? "bg-accent/20 text-accent-foreground" : "bg-primary/10 text-primary"}`} data-testid="status-session-state">{activeSession.status}</span>
-                    </div>
-                  ) : activeSession && !hasClearSessionIdentity ? (
-                    <div role="alert" className="mt-3 rounded-xl border border-accent/30 bg-accent/10 px-4 py-4" data-testid="status-session-identity-incomplete">
-                      <p className="font-display font-extrabold">This session is not clearly identified.</p>
-                      <p className="mt-1 text-xs leading-5 text-muted-foreground">The host needs to provide both the class or event name and the meeting name. Do not enter personal details until those appear here.</p>
-                    </div>
-                  ) : <p className="mt-2 text-sm leading-6 text-muted-foreground">Enter the short code shared by the host. We’ll show the matching class and meeting before asking for your details.</p>}
-                </div>
-                {!activeSession && !loading && <div className="mb-5 rounded-xl border border-dashed border-border bg-muted/30 px-4 py-6 text-center" data-testid="empty-active-session"><span className="mx-auto grid h-10 w-10 place-items-center rounded-xl bg-secondary text-primary"><CalendarDays className="h-5 w-5" /></span><p className="mt-3 font-display font-extrabold">Enter the host’s session code</p><p className="mt-1 text-xs text-muted-foreground">The matching class and session will be checked before you enter your details.</p></div>}
-                  {activeSession && !hasClearSessionIdentity ? null : <div className="space-y-2"><Label htmlFor="join-code">Session code</Label><div className="flex flex-col gap-2 min-[420px]:flex-row"><Input id="join-code" autoCapitalize="characters" value={code} onChange={e => setCode(e.target.value)} placeholder="Short code from the host" data-testid="input-join-code" /><Button type="button" onClick={() => void verifyCode()} disabled={verifying || !code.trim()} className="min-h-11 shrink-0 gap-2" data-testid="button-verify-session">{verifying ? <LoaderCircle className="h-4 w-4 animate-spin" /> : <Check className="h-4 w-4" />} Verify session</Button></div></div>}
-                <div className="mt-5 flex flex-col gap-3 border-t border-border pt-4 sm:flex-row sm:items-center sm:justify-between"><p className="max-w-md text-xs leading-5 text-muted-foreground">A session link can fill in this code for you. No attendee account is needed.</p><Button variant="ghost" size="sm" onClick={() => void loadActiveSession()} disabled={loading} className="gap-2 self-start" data-testid="button-refresh-session"><RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} /> Check again</Button></div>
-              </section>
-            )}
-          </div>
-        </div>
+          {checkin ? <section className="mt-4 rounded-lg border border-primary/25 bg-card p-5" data-testid="panel-checkin-confirmation" aria-live="polite">
+            <div className="flex items-start gap-3"><span className="grid h-9 w-9 shrink-0 place-items-center rounded-full bg-primary/10 text-primary"><Check className="h-5 w-5" /></span><div><h2 className="font-display text-lg font-bold">Check-in recorded</h2><p className="mt-1 text-sm text-muted-foreground">{attendee?.name}{checkin.checkedInAt ? ` · ${new Date(checkin.checkedInAt).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}` : ""}{checkin.status ? ` · ${checkin.status}` : ""}</p></div></div>
+            <section className="mt-5 border-t border-border pt-4" data-testid="panel-current-presence">
+              <div className="flex items-center justify-between gap-3"><div><h3 className="font-semibold">Current meeting presence</h3><p className="mt-1 text-xs text-muted-foreground">Only details the host chose to share are shown.</p></div><Button variant="ghost" size="sm" onClick={() => void loadRoster()} data-testid="button-refresh-presence">Refresh</Button></div>
+              {roster.length === 0 ? <p className="mt-4 text-sm text-muted-foreground" data-testid="empty-current-presence">No shared presence details are available yet.</p> : <ul className="mt-3 divide-y divide-border" data-testid="list-current-presence">{roster.map(person => <li key={person.id} className="flex flex-wrap items-center justify-between gap-2 py-3" data-testid={`row-presence-${person.id}`}><div><p className="text-sm font-semibold">{person.name}</p><div className="mt-1 flex flex-wrap gap-x-3 gap-y-1 text-xs text-muted-foreground">{Object.entries(person.visibleFields || {}).map(([key, value]) => <span key={key}>{key}: {String(value)}</span>)}</div></div><div className="flex items-center gap-2"><span className="text-xs capitalize text-muted-foreground">{person.status}</span>{person.id !== attendee?.id && <Button size="sm" variant="ghost" onClick={() => { setAbsenceTarget(person.id); setAbsenceSent(false); }} data-testid={`button-report-absence-${person.id}`}>Report absence</Button>}</div></li>)}</ul>}
+              {absenceTarget && <form onSubmit={reportAbsence} className="mt-4 space-y-3 rounded-md border border-border p-3" data-testid="form-absence-report">
+                <div><h4 className="text-sm font-semibold">Report absence</h4><p className="mt-1 text-xs text-muted-foreground">{roster.find(person => person.id === absenceTarget)?.name || "Selected attendee"}</p></div>
+                {absenceSent ? <p role="status" className="text-sm text-primary" data-testid="status-absence-sent">Report sent.</p> : <><div className="space-y-2"><Label htmlFor="absence-reason">Reason</Label><Textarea id="absence-reason" value={absenceReason} onChange={event => setAbsenceReason(event.target.value)} required maxLength={1000} rows={3} data-testid="input-absence-reason" /></div><div className="flex gap-2"><Button type="submit" disabled={submitting} className="gap-2" data-testid="button-submit-absence-report"><Send className="h-4 w-4" /> Send report</Button><Button type="button" variant="outline" onClick={() => setAbsenceTarget("")} data-testid="button-cancel-absence-report">Cancel</Button></div></>}
+              </form>}
+            </section>
+          </section> : <section className="mt-4 rounded-lg border border-border bg-card p-4 sm:p-5" data-testid="panel-checkin-form">
+            <form onSubmit={submitCheckin} className="space-y-4">
+              <div className="space-y-2"><Label htmlFor="attendee-name">Your name *</Label><Input id="attendee-name" value={name} onChange={event => setName(event.target.value)} required autoComplete="name" data-testid="input-attendee-name" /></div>
+              {registrationFields.length > 0 && <fieldset className="space-y-4 border-t border-border pt-4"><legend className="px-1 text-sm font-semibold">Registration details</legend>{registrationFields.map((field, index) => renderField(field, index))}</fieldset>}
+              {meetingFields.length > 0 && <fieldset className="space-y-4 border-t border-border pt-4"><legend className="px-1 text-sm font-semibold">For this meeting</legend>{meetingFields.map((field, index) => renderField(field, registrationFields.length + index))}</fieldset>}
+              {fields.some(field => field.type !== "text") && <p className="rounded-md bg-muted px-3 py-2 text-xs leading-5 text-muted-foreground">Selected files are not uploaded or saved. Their file details may be included with your form answers.</p>}
+              <Button type="submit" disabled={submitting || !meeting || meeting.status !== "active"} className="w-full gap-2" data-testid="button-submit-checkin">{submitting ? <><Loader2 className="h-4 w-4 animate-spin" /> Recording…</> : "Check in"}</Button>
+            </form>
+          </section>}
+          {!initialSessionId && <Button variant="ghost" className="mt-3" onClick={() => { setSession(null); setMeeting(null); setCheckin(null); setSessionCode(""); }} data-testid="button-enter-another-code">Enter another code</Button>}
+        </>}
       </main>
     </AttendSyncFrame>
   );
