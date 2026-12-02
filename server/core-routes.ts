@@ -31,7 +31,7 @@ import {
 const formFieldSchema = z.object({
   id: z.string().trim().min(1).max(120),
   label: z.string().trim().min(1).max(140),
-  type: z.enum(["text", "image", "audio", "video"]),
+  type: z.enum(["text", "number", "image", "audio", "video"]),
   required: z.boolean().default(false),
   visibility: z.enum(["private", "attendees"]).default("private"),
   frequency: z.enum(["registration", "each_meeting"]).default("registration"),

@@ -137,6 +137,10 @@ export default function ClientView() {
       <Input id={id} value={typeof value === "string" ? value : ""} onChange={event => updateAnswer(field, event.target.value)} required={field.required} data-testid={`input-answer-${index}`} />
       {field.identity && <p className="text-xs text-muted-foreground">This text can help find your registration on another device. It is not biometric identification.</p>}
     </div>;
+    if (field.type === "number") return <div key={field.id} className="space-y-2">
+      <Label htmlFor={id}>{field.label}{field.required ? " *" : ""}</Label>
+      <Input id={id} type="number" step="any" value={typeof value === "string" || typeof value === "number" ? value : ""} onChange={event => updateAnswer(field, event.target.value)} required={field.required} data-testid={`input-answer-number-${index}`} />
+    </div>;
     const answer = fileAnswers[field.id];
     return <div key={field.id} className="space-y-2">
       <Label htmlFor={id}>{field.label}{field.required ? " *" : ""}</Label>
@@ -167,9 +171,16 @@ export default function ClientView() {
       const key = attendeeKeyFor(session.id);
       const identityField = fields.find(field => field.identity && field.type === "text");
       const identityValue = identityField ? responses[identityField.id] : undefined;
-      const submittedResponses = { ...responses };
-      const submittedMeetingResponses = { ...meetingResponses };
-      for (const field of fields.filter(item => item.type !== "text")) {
+      const numberFieldIds = new Set(fields.filter(item => item.type === "number").map(item => item.id));
+      const normalizeNumberAnswers = (answers: Record<string, unknown>) => Object.fromEntries(
+        Object.entries(answers).map(([fieldId, value]) => [
+          fieldId,
+          numberFieldIds.has(fieldId) && value !== "" ? Number(value) : value,
+        ]),
+      );
+      const submittedResponses = normalizeNumberAnswers(responses);
+      const submittedMeetingResponses = normalizeNumberAnswers(meetingResponses);
+      for (const field of fields.filter(item => item.type === "image" || item.type === "audio" || item.type === "video")) {
         const selectedFile = fileAnswers[field.id]?.file;
         if (!selectedFile) continue;
         const uploaded = await request(
@@ -281,7 +292,7 @@ export default function ClientView() {
               {session.rotatingCodeEnabled && <div className="space-y-2"><Label htmlFor="attendee-room-code">Room code <span className="font-normal text-muted-foreground">If shown by the host</span></Label><Input id="attendee-room-code" value={roomCode} onChange={event => setRoomCode(event.target.value.toUpperCase())} autoComplete="one-time-code" autoCapitalize="characters" spellCheck={false} maxLength={12} data-testid="input-attendee-room-code" /><p className="text-xs text-muted-foreground">Room codes help limit casual sharing; they do not verify physical presence.</p></div>}
               {registrationFields.length > 0 && !returningAttendee && <fieldset className="space-y-4 border-t border-border pt-4"><legend className="px-1 text-sm font-semibold">Registration details</legend>{registrationFields.map((field, index) => renderField(field, index))}</fieldset>}
               {meetingFields.length > 0 && <fieldset className="space-y-4 border-t border-border pt-4"><legend className="px-1 text-sm font-semibold">For this meeting</legend>{meetingFields.map((field, index) => renderField(field, registrationFields.length + index))}</fieldset>}
-              {fields.some(field => field.type !== "text") && <p className="rounded-md bg-muted px-3 py-2 text-xs leading-5 text-muted-foreground">Any selected files are uploaded with your check-in. The host controls whether each answer is shared with attendees.</p>}
+              {fields.some(field => field.type === "image" || field.type === "audio" || field.type === "video") && <p className="rounded-md bg-muted px-3 py-2 text-xs leading-5 text-muted-foreground">Any selected files are uploaded with your check-in. The host controls whether each answer is shared with attendees.</p>}
               <Button type="submit" disabled={submitting || !meeting || meeting.status !== "active"} className="w-full gap-2" data-testid="button-submit-checkin">{submitting ? <><Loader2 className="h-4 w-4 animate-spin" /> Recording…</> : "Check in"}</Button>
             </form>
           </section>}

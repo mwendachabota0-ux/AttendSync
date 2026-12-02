@@ -7,10 +7,34 @@ import { Label } from "@/components/ui/label";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Alert, AlertDescription } from "@/components/ui/alert";
-import { Loader2, ShieldCheck } from "lucide-react";
+import { Eye, EyeOff, Loader2, ShieldCheck } from "lucide-react";
 
 interface LoginModalProps {
   onClose?: () => void;
+}
+
+function PasswordInput(props: React.ComponentProps<typeof Input>) {
+  const [visible, setVisible] = useState(false);
+
+  return (
+    <div className="relative">
+      <Input {...props} type={visible ? "text" : "password"} className="pr-10" />
+      <Button
+        type="button"
+        variant="ghost"
+        size="icon"
+        className="absolute right-0 top-1/2 -translate-y-1/2 text-muted-foreground"
+        onClick={() => setVisible(current => !current)}
+        aria-label={visible ? "Hide password" : "Show password"}
+        aria-controls={props.id}
+        aria-pressed={visible}
+        disabled={props.disabled}
+        data-testid={`${props.id}-visibility-toggle`}
+      >
+        {visible ? <EyeOff aria-hidden="true" /> : <Eye aria-hidden="true" />}
+      </Button>
+    </div>
+  );
 }
 
 export function LoginModal({ onClose }: LoginModalProps) {
@@ -132,9 +156,8 @@ export function LoginModal({ onClose }: LoginModalProps) {
                 </div>
                 <div className="space-y-2">
                   <Label htmlFor="login-password">Password</Label>
-                  <Input
+                  <PasswordInput
                     id="login-password"
-                    type="password"
                     value={loginForm.password}
                     onChange={(e) => {
                       setLoginForm({ ...loginForm, password: e.target.value });
@@ -175,9 +198,8 @@ export function LoginModal({ onClose }: LoginModalProps) {
                 </div>
                 <div className="space-y-2">
                   <Label htmlFor="register-password">Password</Label>
-                  <Input
+                  <PasswordInput
                     id="register-password"
-                    type="password"
                     minLength={12}
                     autoComplete="new-password"
                     value={registerForm.password}
@@ -189,9 +211,8 @@ export function LoginModal({ onClose }: LoginModalProps) {
                 </div>
                 <div className="space-y-2">
                   <Label htmlFor="register-confirm">Confirm Password</Label>
-                  <Input
+                  <PasswordInput
                     id="register-confirm"
-                    type="password"
                     value={registerForm.confirmPassword}
                     onChange={(e) => setRegisterForm({ ...registerForm, confirmPassword: e.target.value })}
                     required

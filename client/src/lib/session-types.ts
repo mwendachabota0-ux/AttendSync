@@ -1,7 +1,7 @@
 export type SessionField = {
   id: string;
   label: string;
-  type: "text" | "image" | "audio" | "video";
+  type: "text" | "number" | "image" | "audio" | "video";
   required: boolean;
   visibility: "private" | "attendees";
   frequency: "registration" | "each_meeting";

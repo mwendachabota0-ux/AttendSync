@@ -7,7 +7,7 @@ import { storage } from "./storage";
 export type SessionFormField = {
   id: string;
   label: string;
-  type: "text" | "image" | "audio" | "video";
+  type: "text" | "number" | "image" | "audio" | "video";
   required: boolean;
   visibility: "private" | "attendees";
   frequency: "registration" | "each_meeting";
@@ -402,6 +402,10 @@ function validateFormAnswers(
       if (typeof value !== "string" || value.length > 2000) {
         throw new Error(`Enter a valid value for ${field.label}.`);
       }
+    } else if (field.type === "number") {
+      if (typeof value !== "number" || !Number.isFinite(value)) {
+        throw new Error(`Enter a valid number for ${field.label}.`);
+      }
     } else if (!value || typeof value !== "object" || typeof (value as any).uploadId !== "string") {
       throw new Error(`Upload a file for ${field.label}.`);
     }
@@ -416,7 +420,7 @@ function verifyUploadRefs(
   answers: Record<string, unknown>,
   frequency: "registration" | "each_meeting",
 ) {
-  const mediaFields = new Map(fields.filter(field => field.type !== "text" && field.frequency === frequency).map(field => [field.id, field]));
+  const mediaFields = new Map(fields.filter(field => field.type !== "text" && field.type !== "number" && field.frequency === frequency).map(field => [field.id, field]));
   for (const [fieldId, value] of Object.entries(answers)) {
     const field = mediaFields.get(fieldId);
     if (!field || !value || typeof value !== "object") continue;
@@ -764,7 +768,7 @@ export function makeProjectorCode(sessionId: string, hostId: string) {
 export function getCoreUploadContext(sessionId: string, attendeeKey: string, fieldId: string) {
   const session = getCoreSessionForAttendee(sessionId);
   if (!session) return undefined;
-  const field = session.formFields.find(item => item.id === fieldId && item.type !== "text");
+  const field = session.formFields.find(item => item.id === fieldId && item.type !== "text" && item.type !== "number");
   if (!field) throw new Error("This field does not accept an upload.");
   if (!session.formFields.some(item => item.id === fieldId)) return undefined;
   const activeMeeting = db.prepare(`
@@ -778,6 +782,7 @@ export function getCoreUploadContext(sessionId: string, attendeeKey: string, fie
 const MAX_UPLOAD_BYTES = 20 * 1024 * 1024;
 const allowedMimeTypes: Record<SessionFormField["type"], RegExp> = {
   text: /^$/,
+  number: /^$/,
   image: /^image\/(jpeg|png|webp|gif)$/i,
   audio: /^audio\/(mpeg|mp3|wav|webm|ogg|mp4|aac)$/i,
   video: /^video\/(mp4|webm|quicktime|ogg)$/i,
