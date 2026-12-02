@@ -22,6 +22,7 @@ AttendSync should make the process clear from the attendee's first check-in thro
 
 ### Organizer: lecturer, teacher, or event host
 
+- Use one organizer account to manage multiple classes, events, and their sessions.
 - Set up a class, event, or recurring meeting series.
 - Define when a session starts and what counts as late.
 - Share a clear way for attendees to join the right session.
@@ -33,6 +34,7 @@ AttendSync should make the process clear from the attendee's first check-in thro
 
 - Confirm they are checking into the correct class and session.
 - Register the details the organizer actually needs.
+- Register separately for each class or event; an attendee profile is not shared across classes.
 - Check in quickly and receive confirmation.
 - Choose a non-biometric check-in method if face matching is unavailable or unwanted.
 
@@ -50,8 +52,9 @@ Use a structure that supports both one-off events and recurring classes:
 
 - A class or series is the continuing group, such as a university course.
 - A session is one meeting in that class. A one-time event can be a series with one session.
-- A participant joins the class roster once, then has a separate attendance record for each eligible session.
-- Each attendance record includes a status, check-in time, and any correction or exception.
+- An attendee registers separately for each class or event roster. Their enrollment belongs to that class and does not create a reusable, cross-class participant profile.
+- Within that class, a participant has a separate attendance record for each eligible session.
+- Each attendance record includes a status, check-in time, and any correction or exception. Every correction requires a reason and remains in the audit history.
 
 This structure is important: an attendance percentage needs to know which sessions a participant was expected to attend, not just which sessions they checked into.
 
@@ -60,7 +63,7 @@ This structure is important: an attendance percentage needs to know which sessio
 ### A. Organizer starts a class or event
 
 1. Create a class or event series with a recognizable name.
-2. Add or invite the expected participants, or decide how the roster will be formed.
+2. Add or invite the expected participants to this class or event roster.
 3. Create a session and set its date, start time, and late grace period.
 4. Review optional registration and check-in settings.
 5. Start check-in and display a QR code and short join code, with plain instructions.
@@ -77,7 +80,7 @@ This structure is important: an attendance percentage needs to know which sessio
 
 1. View a live roster grouped by **Present**, **Late**, **Not checked in**, and, after the session closes, **Absent** or **Excused**.
 2. Search for a participant and open their record for relevant details.
-3. Make a correction only through a clear action that records the change and its reason.
+3. Make a correction only through a clear action that requires a reason and records the change.
 4. Close the session and review its attendance summary.
 
 ### D. Organizer reviews and exports records
@@ -126,10 +129,12 @@ This structure is important: an attendance percentage needs to know which sessio
 ### Essential
 
 - Organizer creates a class or one-off event and starts a session.
+- Organizer account can manage multiple classes or events and invite attendees to each one.
+- Attendees register separately for each class or event; registration is not shared across classes.
 - Participant joins the correct session using a link, QR code, or short code.
 - Participant can check in without being forced to use face recognition.
 - Organizer sees a live roster with check-in times and on-time/late status.
-- Organizer can correct an error and review who changed it.
+- Organizer can correct an error only with a reason and review who changed it.
 - Organizer can close a session and export CSV and a readable Word report.
 - Class history supports transparent attendance and punctuality calculations.
 
@@ -223,11 +228,11 @@ The following answers record the owner's current direction. Items explicitly cal
 
 1. **Is a participant enrolled once in a class, or once for the whole AttendSync account?**
 
-   **Current direction:** A participant registers for a class roster once; later check-ins use that roster entry when the host opens a session. Attendees do not need to re-register for every meeting. Whether the same participant profile should carry across multiple classes remains open.
+   **Decision:** An attendee registers separately for each class or event roster. Their enrollment belongs to that class and is not reused in another class. Within one recurring class or event series, that roster entry applies to its individual sessions; attendees do not re-register for each session. Hosts use one general organizer account to create and manage many classes or events.
 
 2. **Can attendees check in without creating a general account?**
 
-   **Decision:** Yes. Attendees are not required to create a general AttendSync account. The host is the primary user; an attendee should be able to identify themselves and check in with only the information required for that class or session.
+   **Decision:** Yes. Attendees are not required to create a general AttendSync account. The host is the primary user and needs a general organizer account; an attendee identifies themselves through the specific class or event registration and check-in flow.
 
 3. **Who supplies the expected class roster, and how are additions or removals handled?**
 
@@ -243,7 +248,7 @@ The following answers record the owner's current direction. Items explicitly cal
 
 6. **Who can correct attendance, and should a correction require a reason?**
 
-   **Current direction:** An attendee can report a suspected check-in or face-matching error, explain what went wrong, and request review. The host should receive a prominent item to review and may confirm or reject the claim, dismiss it, or take an appropriate follow-up action. Any resulting change should remain visible in the record. The brief's existing requirement to record organizer corrections and their reasons remains in force; the exact evidence and retention rules for a submitted face image, and whether every correction requires a reason, remain open.
+   **Decision:** An attendee can report a suspected check-in or face-matching error, explain what went wrong, and request review. The host should receive a prominent item to review and may confirm or reject the claim, dismiss it, or take an appropriate follow-up action. Every correction requires a reason, including organizer-initiated changes, and any resulting change remains visible in the record. The exact evidence and retention rules for a submitted face image remain open.
 
 7. **Should an organizer be able to mark an absence excused, and what information is retained?**
 
