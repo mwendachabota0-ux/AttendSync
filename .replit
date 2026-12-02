@@ -1,4 +1,8 @@
-modules = ["nodejs-24"]
+modules = ["nodejs-24", "python-base-3.13"]
+
+[[ports]]
+localPort = 5000
+externalPort = 5000
 
 [deployment]
 router = "application"
@@ -11,6 +15,27 @@ env = { "CI" = "true" }
 [workflows]
 runButton = "Project"
 
+[[workflows.workflow]]
+name = "Project"
+mode = "parallel"
+author = "agent"
+
+[[workflows.workflow.tasks]]
+task = "workflow.run"
+args = "AttendSync Preview"
+
+[[workflows.workflow]]
+name = "AttendSync Preview"
+author = "agent"
+
+[[workflows.workflow.tasks]]
+task = "shell.exec"
+args = "ATTENDSYNC_DB_PATH=/tmp/attendsync-e2e-verify.db pnpm run dev"
+waitForPort = 5000
+
+[workflows.workflow.metadata]
+outputType = "webview"
+
 [agent]
 stack = "PNPM_WORKSPACE"
 expertMode = true
@@ -18,3 +43,5 @@ expertMode = true
 [postMerge]
 path = "scripts/post-merge.sh"
 timeoutMs = 20000
+
+[nix]

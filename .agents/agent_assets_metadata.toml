@@ -1,0 +1,16 @@
+uploads = []
+generated = []
+
+[[outputs]]
+id = "OXbtTBSYWQNxDMbpmdCQ8"
+uri = "file://docs/attendsync-product-brief.md"
+type = "text"
+title = "AttendSync Product and Interface Brief"
+description = "Editable draft describing the product promise, user journeys, first-version scope, metrics, privacy, and open questions."
+logical_id = "416190fe-8e79-4f71-a61f-a297a1b47298"
+content_hash = "sha256:bacfafd18ab7ad9c8449120b6eb0b33643161d4e12421a69e9862fb2e695d1b1"
+size = 12563
+mtime_ms = 1796182982392
+storage_uri = "gcs://replit-rams-assets-spock/rams/assets/repl:33b9a96a-02ca-478f-9696-5106e7b0d46e/416190fe-8e79-4f71-a61f-a297a1b47298/2b56e80b-6c15-4f36-aeb2-d8eaa17b4c31"
+storage_version_token = "1796183029072084"
+content_type = "text/markdown"
