@@ -44,6 +44,7 @@ export default function HostDashboard() {
   const [announcement, setAnnouncement] = useState("");
   const [announcementDraft, setAnnouncementDraft] = useState("");
   const [corrections, setCorrections] = useState<CorrectionRequest[]>([]);
+  const [auditEntries, setAuditEntries] = useState<CorrectionAudit[]>([]);
   const [exceptions, setExceptions] = useState<LocalException[]>([]);
   const [loading, setLoading] = useState(false);
   const [starting, setStarting] = useState(false);
@@ -61,6 +62,7 @@ export default function HostDashboard() {
       const details = await apiGet(`/api/sessions/${encodeURIComponent(sessionRecord.id)}/details`);
       const rows = Array.isArray(details?.checkins) ? details.checkins : [];
       const audits: CorrectionAudit[] = Array.isArray(details?.correctionAudits) ? details.correctionAudits as CorrectionAudit[] : [];
+      setAuditEntries(audits);
       setExceptions(Array.isArray(details?.exceptions) ? details.exceptions as LocalException[] : []);
       setCorrections(Array.isArray(details?.correctionRequests) ? details.correctionRequests as CorrectionRequest[] : []);
       setCheckins(rows.map((row: CheckinRecord) => {
@@ -95,6 +97,7 @@ export default function HostDashboard() {
       } else {
         setSession(null);
         setCheckins([]);
+        setAuditEntries([]);
         setExceptions([]);
         setCorrections([]);
         setParticipants([]);
@@ -140,7 +143,8 @@ export default function HostDashboard() {
         setSeries(current => [createdClass, ...current]);
         setSeriesId(createdClass.id);
         setNewSeriesName("");
-        setError("Class created. Add participants to its roster before opening check-in.");
+        setError("");
+        setFeedback("Class created. Add its participants in Classes, then return here to start check-in.");
         return;
       }
       const roster = await apiGet(`/api/classes/${encodeURIComponent(classId || "")}/participants`) as Participant[];
@@ -238,12 +242,17 @@ export default function HostDashboard() {
     }
   };
 
-  const reviewCorrection = async (request: CorrectionRequest, status: "approved" | "rejected") => {
+  const reviewCorrection = async (request: CorrectionRequest, status: "approved" | "rejected" | "dismissed") => {
     const reviewNote = window.prompt(`Add a review note for ${request.participantName} (optional):`) || "";
     try {
       const saved = await apiPatch(`/api/correction-requests/${encodeURIComponent(request.id)}`, { status, reviewNote }) as CorrectionRequest;
       setCorrections(current => current.map(item => item.id === saved.id ? saved : item));
-      setFeedback(`Request marked ${status}. The review decision is saved to the session record.`);
+      setFeedback(request.checkinId
+        ? `Request ${status}. The review decision is saved to the session record.`
+        : status === "approved"
+          ? `Absence excused for ${request.participantName}. The reason and decision are saved to the attendance history.`
+          : `Absence request ${status}. The decision is saved to the session record.`);
+      if (!request.checkinId && status === "approved" && session) await loadCheckins(session);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "The correction request could not be reviewed.");
     }
@@ -347,7 +356,23 @@ export default function HostDashboard() {
                     {session.status === "completed" && (!exception ? <div className="flex gap-1"><Button variant="ghost" size="sm" onClick={() => setAbsenceStatus(person, "absent")} data-testid={`button-mark-absent-${person.id}`}>Absent</Button><Button variant="ghost" size="sm" onClick={() => setAbsenceStatus(person, "excused")} data-testid={`button-mark-excused-${person.id}`}>Excuse</Button></div> : <Button variant="ghost" size="sm" onClick={() => setAbsenceStatus(person, exception.status === "excused" ? "absent" : "excused")} data-testid={`button-correct-exception-${person.id}`}>Change status</Button>)}
                   </article>)}
                 </div>}
-                <p className="border-t border-border bg-muted/30 px-5 py-3 text-[11px] leading-5 text-muted-foreground sm:px-6" data-testid="note-correction-storage">Status changes and required reasons are saved to this session's audit record.</p>
+                  <details className="border-t border-border" data-testid="panel-attendance-change-history">
+                    <summary className="cursor-pointer px-5 py-3 text-xs font-bold transition hover:bg-muted/30 sm:px-6">Attendance change history <span className="ml-1 font-data text-[10px] text-muted-foreground">({auditEntries.length})</span></summary>
+                    {auditEntries.length ? <ol className="divide-y divide-border/70 border-t border-border bg-muted/20">
+                      {auditEntries.map(entry => {
+                        const participant = sessionParticipants.find(person => person.id === entry.participantId);
+                        const checkin = checkins.find(row => row.id === entry.checkinId);
+                        const previousStatus = String(entry.previousStatus || "unknown").replaceAll("_", " ");
+                        const currentStatus = String(entry.status || "unknown").replaceAll("_", " ");
+                        return <li key={entry.id} className="px-5 py-3 text-xs sm:px-6" data-testid={`row-attendance-audit-${entry.id}`}>
+                          <div className="flex flex-wrap items-center justify-between gap-2"><span className="font-bold">{participant?.name || (checkin ? textName(checkin) : "Roster participant")}</span><time className="font-data text-[10px] text-muted-foreground">{new Date(entry.changedAt).toLocaleString()}</time></div>
+                          <p className="mt-1 text-muted-foreground">{previousStatus} → {currentStatus} · {entry.changedBy || "Organizer"}</p>
+                          <p className="mt-1 leading-5">{entry.reason || "No reason was recorded."}</p>
+                        </li>;
+                      })}
+                    </ol> : <p className="border-t border-border px-5 py-3 text-xs text-muted-foreground sm:px-6" data-testid="empty-attendance-audit">No attendance changes have been recorded.</p>}
+                  </details>
+                  <p className="border-t border-border bg-muted/30 px-5 py-3 text-[11px] leading-5 text-muted-foreground sm:px-6" data-testid="note-correction-storage">Every attendance change includes a reason and remains in this history.</p>
                 {sessionParticipants.length === 0 && <p className="border-t border-border bg-muted/30 px-5 py-3 text-[11px] leading-5 text-muted-foreground sm:px-6">The class roster is not available from the session service. “Not checked in” totals and absences cannot be calculated without that expected roster.</p>}
               </section>
 
@@ -374,9 +399,9 @@ export default function HostDashboard() {
 
                 <section className="rounded-2xl border border-accent/25 bg-accent/[.08] p-5 sm:p-6" data-testid="panel-corrections">
                   <div className="flex items-center justify-between gap-3"><div><p className="font-data text-[10px] uppercase tracking-[.15em] text-muted-foreground">Review queue</p><h2 className="mt-1 font-display text-lg font-extrabold">Correction requests</h2></div><span className="grid h-9 min-w-9 place-items-center rounded-lg bg-accent/20 font-data text-sm">{pendingCorrections.length}</span></div>
-                  <p className="mt-2 text-[11px] leading-5 text-muted-foreground">Requests and review decisions are shared with the organizer account. Approving a request records the decision; use the register correction to change the attendance status.</p>
-                  {pendingCorrections.length ? <div className="mt-4 space-y-3">{pendingCorrections.map(request => <article key={request.id} className="rounded-xl border border-border bg-card p-3" data-testid={`row-correction-request-${request.id}`}><p className="text-sm font-bold">{request.participantName}</p><p className="mt-1 text-xs leading-5 text-muted-foreground">{request.reason}</p><p className="mt-2 font-data text-[10px] text-muted-foreground">Submitted {new Date(request.submittedAt).toLocaleString()}</p><div className="mt-3 flex gap-2"><Button size="sm" onClick={() => void reviewCorrection(request, "approved")} data-testid={`button-approve-correction-${request.id}`}><Check className="mr-1 h-3.5 w-3.5" />Review as approved</Button><Button size="sm" variant="outline" onClick={() => void reviewCorrection(request, "rejected")} data-testid={`button-reject-correction-${request.id}`}>Decline</Button></div></article>)}</div> : <p className="mt-4 rounded-xl border border-dashed border-border px-3 py-4 text-center text-xs text-muted-foreground" data-testid="empty-corrections">No pending requests for this session.</p>}
-                  {!!reviewedCorrections.length && <div className="mt-4 border-t border-border pt-3" data-testid="reviewed-corrections"><p className="mb-2 font-data text-[10px] uppercase tracking-[.12em] text-muted-foreground">Recently reviewed here</p><div className="space-y-2">{reviewedCorrections.map(request => <div key={request.id} className="rounded-lg border border-border/70 bg-card px-3 py-2" data-testid={`row-reviewed-correction-${request.id}`}><div className="flex items-center justify-between gap-3"><p className="truncate text-xs font-bold">{request.participantName}</p><Badge variant="outline" className="shrink-0 capitalize">{request.status}</Badge></div><p className="mt-1 text-[10px] leading-4 text-muted-foreground">{request.reason}</p>{request.reviewNote && <p className="mt-1 text-[10px] leading-4 text-muted-foreground">Review note: {request.reviewNote}</p>}</div>)}</div></div>}
+                  <p className="mt-2 text-[11px] leading-5 text-muted-foreground">Check-in corrections and absence notes are shared with your organizer account. Approving an absence after the session closes records it as excused and preserves the submitted explanation.</p>
+                  {pendingCorrections.length ? <div className="mt-4 space-y-3">{pendingCorrections.map(request => <article key={request.id} className="rounded-xl border border-border bg-card p-3" data-testid={`row-correction-request-${request.id}`}><div className="flex flex-wrap items-center gap-2"><p className="text-sm font-bold">{request.participantName}</p><Badge variant="outline" className="text-[9px]">{request.checkinId ? "Check-in correction" : "Absence note"}</Badge></div>{request.submittedByName && request.submittedByName !== request.participantName && <p className="mt-1 text-[10px] text-muted-foreground">Submitted by {request.submittedByName}</p>}<p className="mt-1 text-xs leading-5 text-muted-foreground">{request.reason}</p><p className="mt-2 font-data text-[10px] text-muted-foreground">Submitted {new Date(request.submittedAt).toLocaleString()}</p>{!request.checkinId && session?.status !== "completed" && <p className="mt-2 rounded-lg bg-muted px-3 py-2 text-[10px] leading-4 text-muted-foreground">Close the session before approving this absence.</p>}<div className="mt-3 flex flex-wrap gap-2"><Button size="sm" onClick={() => void reviewCorrection(request, "approved")} disabled={!request.checkinId && session?.status !== "completed"} data-testid={`button-approve-correction-${request.id}`}><Check className="mr-1 h-3.5 w-3.5" />{request.checkinId ? "Review as approved" : "Approve excuse"}</Button><Button size="sm" variant="outline" onClick={() => void reviewCorrection(request, "rejected")} data-testid={`button-reject-correction-${request.id}`}>Decline</Button><Button size="sm" variant="ghost" onClick={() => void reviewCorrection(request, "dismissed")} data-testid={`button-dismiss-correction-${request.id}`}>Dismiss</Button></div></article>)}</div> : <p className="mt-4 rounded-xl border border-dashed border-border px-3 py-4 text-center text-xs text-muted-foreground" data-testid="empty-corrections">No pending requests for this session.</p>}
+                  {!!reviewedCorrections.length && <div className="mt-4 border-t border-border pt-3" data-testid="reviewed-corrections"><p className="mb-2 font-data text-[10px] uppercase tracking-[.12em] text-muted-foreground">Recently reviewed here</p><div className="space-y-2">{reviewedCorrections.map(request => <div key={request.id} className="rounded-lg border border-border/70 bg-card px-3 py-2" data-testid={`row-reviewed-correction-${request.id}`}><div className="flex items-center justify-between gap-3"><p className="truncate text-xs font-bold">{request.participantName}</p><Badge variant="outline" className="shrink-0 capitalize">{request.status}</Badge></div><p className="mt-1 text-[10px] leading-4 text-muted-foreground">{request.reason}</p>{request.reviewedBy && <p className="mt-1 text-[10px] text-muted-foreground">Reviewed by {request.reviewedBy}</p>}{request.reviewNote && <p className="mt-1 text-[10px] leading-4 text-muted-foreground">Review note: {request.reviewNote}</p>}</div>)}</div></div>}
                 </section>
               </aside>
             </div>

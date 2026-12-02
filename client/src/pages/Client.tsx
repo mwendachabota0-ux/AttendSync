@@ -37,19 +37,30 @@ export default function ClientView() {
   const [checkinTime, setCheckinTime] = useState("");
   const [correctionReason, setCorrectionReason] = useState("");
   const [correctionSaved, setCorrectionSaved] = useState(false);
+  const [showAbsenceForm, setShowAbsenceForm] = useState(false);
+  const [absenceParticipantName, setAbsenceParticipantName] = useState("");
+  const [absenceIdentifier, setAbsenceIdentifier] = useState("");
+  const [absenceReporterName, setAbsenceReporterName] = useState("");
+  const [absenceReason, setAbsenceReason] = useState("");
+  const [absenceSaved, setAbsenceSaved] = useState(false);
+  const [absenceSubmitting, setAbsenceSubmitting] = useState(false);
   const [clientId] = useState(() => makeId());
 
   const loadActiveSession = useCallback(async () => {
     setLoading(true);
     setError("");
     try {
-      const response = requestedSessionId
-        ? await apiGet(`/api/sessions/public/${encodeURIComponent(requestedSessionId)}`)
-        : await apiGet("/api/session/active");
+      if (!requestedSessionId) {
+        setActiveSession(null);
+        return;
+      }
+      const response = await apiGet(`/api/sessions/public/${encodeURIComponent(requestedSessionId)}`);
       const session = response?.session as SessionRecord | null;
       setActiveSession(session || null);
       if (requestedSessionId && !session) {
         setError("This session link is no longer active. Ask the host for the current link.");
+      } else if (session?.status === "completed") {
+        setSelected(true);
       }
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "We could not check for an active session.");
@@ -146,6 +157,7 @@ export default function ClientView() {
       await apiPost("/api/correction-requests", {
         sessionId: activeSession.id,
         checkinId: checkin.id,
+        submittedByName: name.trim(),
         reason: correctionReason.trim(),
       });
       setCorrectionSaved(true);
@@ -153,6 +165,28 @@ export default function ClientView() {
       setError("");
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "The correction request could not be sent.");
+    }
+  };
+
+  const sendAbsenceRequest = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (!activeSession || !absenceParticipantName.trim() || !absenceReason.trim()) return;
+    setAbsenceSubmitting(true);
+    setError("");
+    try {
+      await apiPost("/api/correction-requests", {
+        sessionId: activeSession.id,
+        participantName: absenceParticipantName.trim(),
+        identifier: absenceIdentifier.trim(),
+        submittedByName: absenceReporterName.trim() || absenceParticipantName.trim(),
+        reason: absenceReason.trim(),
+      });
+      setAbsenceSaved(true);
+      setAbsenceReason("");
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "The absence note could not be sent.");
+    } finally {
+      setAbsenceSubmitting(false);
     }
   };
 
@@ -228,6 +262,27 @@ export default function ClientView() {
                     </form>}
                 </div>
               </section>
+            ) : activeSession?.status === "completed" ? (
+              <section data-testid="attendee-absence">
+                <div className="mx-auto max-w-xl rounded-2xl border border-border bg-background p-5 sm:p-6">
+                  <p className="font-data text-[9px] uppercase tracking-[.16em] text-primary">Session closed</p>
+                  <h2 className="mt-2 font-display text-2xl font-extrabold">{sessionTitle}</h2>
+                  <p className="mt-1 text-sm text-muted-foreground">{sessionClassName} · {new Date(activeSession.startTime).toLocaleDateString([], { weekday: "short", month: "short", day: "numeric" })}</p>
+                  <p className="mt-3 text-sm leading-6 text-muted-foreground">Check-in has ended. You can send the host an absence explanation for review. The host decides whether to mark it excused.</p>
+                  {absenceSaved ? (
+                    <p role="status" className="mt-5 flex items-center gap-2 rounded-lg bg-primary/10 px-3 py-3 text-sm font-semibold text-primary" data-testid="status-absence-saved"><CheckCircle2 className="h-4 w-4" />Your note was sent to the host for review.</p>
+                  ) : (
+                    <form onSubmit={sendAbsenceRequest} className="mt-5 space-y-4" data-testid="form-absence-request">
+                      <div className="space-y-2"><Label htmlFor="absence-participant-name">Participant’s name</Label><Input id="absence-participant-name" autoComplete="name" value={absenceParticipantName} onChange={event => setAbsenceParticipantName(event.target.value)} required placeholder="Name on the class roster" data-testid="input-absence-participant-name" /></div>
+                      <div className="space-y-2"><Label htmlFor="absence-identifier">Roster ID <span className="font-normal text-muted-foreground">If the host assigned one</span></Label><Input id="absence-identifier" value={absenceIdentifier} onChange={event => setAbsenceIdentifier(event.target.value)} placeholder="Roster identifier" data-testid="input-absence-identifier" /></div>
+                      <div className="space-y-2"><Label htmlFor="absence-reporter-name">Your name <span className="font-normal text-muted-foreground">If you are reporting for someone else</span></Label><Input id="absence-reporter-name" value={absenceReporterName} onChange={event => setAbsenceReporterName(event.target.value)} placeholder="Leave blank if reporting for yourself" data-testid="input-absence-reporter-name" /></div>
+                      <div className="space-y-2"><Label htmlFor="absence-reason">Reason for the absence</Label><Textarea id="absence-reason" value={absenceReason} onChange={event => setAbsenceReason(event.target.value)} required maxLength={1000} rows={4} placeholder="Explain what the host should review." data-testid="input-absence-reason" /></div>
+                      <p className="text-xs leading-5 text-muted-foreground">The host will see who the note concerns, who submitted it, and the explanation. An approved excuse is recorded separately from attendance.</p>
+                      <Button type="submit" disabled={absenceSubmitting} className="min-h-11 gap-2" data-testid="button-submit-absence">{absenceSubmitting ? <LoaderCircle className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}Send to host</Button>
+                    </form>
+                  )}
+                </div>
+              </section>
             ) : selected && activeSession ? (
               <section data-testid="attendee-identify">
                 <div className="mb-6 rounded-2xl border border-primary/25 bg-primary/[.045] p-4 sm:p-5">
@@ -237,7 +292,17 @@ export default function ClientView() {
                   </div>
                   {activeSession.status === "paused" && <p className="mt-3 rounded-lg bg-accent/15 px-3 py-2 text-xs font-semibold" role="status">Check-in is paused by the host. You can confirm the session, then check in when it resumes.</p>}
                 </div>
-                <form onSubmit={submitCheckin} className="space-y-4" data-testid="form-attendee-checkin">
+                {showAbsenceForm ? (
+                  <form onSubmit={sendAbsenceRequest} className="space-y-4" data-testid="form-absence-request">
+                    <div><h3 className="font-display text-lg font-extrabold">Report an absence</h3><p className="mt-1 text-xs leading-5 text-muted-foreground">Send a note now. The host can review it after the session closes.</p></div>
+                    <div className="space-y-2"><Label htmlFor="absence-participant-name">Participant’s name</Label><Input id="absence-participant-name" value={absenceParticipantName} onChange={event => setAbsenceParticipantName(event.target.value)} required placeholder="Name on the class roster" data-testid="input-absence-participant-name" /></div>
+                    <div className="space-y-2"><Label htmlFor="absence-identifier">Roster ID <span className="font-normal text-muted-foreground">If the host assigned one</span></Label><Input id="absence-identifier" value={absenceIdentifier} onChange={event => setAbsenceIdentifier(event.target.value)} placeholder="Roster identifier" data-testid="input-absence-identifier" /></div>
+                    <div className="space-y-2"><Label htmlFor="absence-reporter-name">Your name <span className="font-normal text-muted-foreground">If you are reporting for someone else</span></Label><Input id="absence-reporter-name" value={absenceReporterName} onChange={event => setAbsenceReporterName(event.target.value)} placeholder="Leave blank if reporting for yourself" data-testid="input-absence-reporter-name" /></div>
+                    <div className="space-y-2"><Label htmlFor="absence-reason">Reason for the absence</Label><Textarea id="absence-reason" value={absenceReason} onChange={event => setAbsenceReason(event.target.value)} required maxLength={1000} rows={4} placeholder="Explain what the host should review." data-testid="input-absence-reason" /></div>
+                    {absenceSaved && <p role="status" className="rounded-lg bg-primary/10 px-3 py-3 text-sm font-semibold text-primary" data-testid="status-absence-saved">Your note was sent to the host for review.</p>}
+                    <div className="flex flex-col-reverse gap-2 border-t border-border pt-4 sm:flex-row sm:items-center sm:justify-between"><Button type="button" variant="ghost" onClick={() => setShowAbsenceForm(false)} data-testid="button-back-to-checkin">Back to check-in</Button><Button type="submit" disabled={absenceSubmitting || absenceSaved} className="min-h-11 gap-2" data-testid="button-submit-absence">{absenceSubmitting ? <LoaderCircle className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}Send absence note</Button></div>
+                  </form>
+                ) : <form onSubmit={submitCheckin} className="space-y-4" data-testid="form-attendee-checkin">
                   {savedForSeries && !editingDetails ? (
                     <div className="flex flex-col justify-between gap-3 rounded-xl border border-primary/20 bg-primary/5 p-4 sm:flex-row sm:items-center" data-testid="saved-attendee-registration">
                       <div><p className="font-data text-[9px] uppercase tracking-[.14em] text-primary">Saved for this class on this device</p><p className="mt-1 text-sm font-bold">{name}</p>{identifier && <p className="mt-0.5 text-xs text-muted-foreground">Roster ID · {identifier}</p>}</div>
@@ -245,16 +310,17 @@ export default function ClientView() {
                     </div>
                   ) : <>
                     <div className="space-y-2"><Label htmlFor="attendee-name">Your name</Label><Input id="attendee-name" autoComplete="name" required value={name} onChange={e => setName(e.target.value)} placeholder="Name used on the class roster" data-testid="input-attendee-name" /></div>
-                    <div className="space-y-2"><Label htmlFor="attendee-identifier">Roster ID <span className="font-normal text-muted-foreground">Optional</span></Label><Input id="attendee-identifier" value={identifier} onChange={e => setIdentifier(e.target.value)} placeholder="If your host provided one" data-testid="input-attendee-identifier" /></div>
+                  <div className="space-y-2"><Label htmlFor="attendee-identifier">Roster ID <span className="font-normal text-muted-foreground">If the host assigned one</span></Label><Input id="attendee-identifier" value={identifier} onChange={e => setIdentifier(e.target.value)} placeholder="If your host provided one" data-testid="input-attendee-identifier" /></div>
                     <p className="text-xs leading-5 text-muted-foreground">This browser can remember your details for later sessions in this class. The host-managed roster remains unchanged.</p>
                   </>}
-                  <p className="rounded-lg border border-border bg-background px-3 py-2.5 text-[11px] leading-5 text-muted-foreground">Your name and roster identifier are checked against this class roster. Saved profile details stay on this device; another class uses a separate profile.</p>
+                  <p className="rounded-lg border border-border bg-background px-3 py-2.5 text-[11px] leading-5 text-muted-foreground">Your name and any roster identifier are checked against this class roster. Saved profile details stay on this device; another class uses a separate profile.</p>
                   {localProfileMessage && <p className="rounded-lg bg-accent/15 px-3 py-2 text-xs" data-testid="status-local-profile">{localProfileMessage}</p>}
                   <div className="flex flex-col-reverse gap-2 border-t border-border pt-4 sm:flex-row sm:items-center sm:justify-between">
                     <Button type="button" variant="ghost" onClick={() => setSelected(false)} data-testid="button-back-to-session">Back to session</Button>
                     <Button type="submit" disabled={submitting || activeSession.status === "paused"} className="min-h-11 gap-2" data-testid="button-submit-checkin">{submitting ? <><LoaderCircle className="h-4 w-4 animate-spin" /> Recording…</> : <><Check className="h-4 w-4" /> Check in</>}</Button>
                   </div>
-                </form>
+                </form>}
+                {!showAbsenceForm && <div className="mt-5 border-t border-border pt-4"><Button type="button" variant="ghost" size="sm" onClick={() => { setAbsenceSaved(false); setShowAbsenceForm(true); }} data-testid="button-report-absence">I need to report an absence</Button></div>}
               </section>
             ) : (
               <section data-testid="attendee-join">

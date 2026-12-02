@@ -21,7 +21,7 @@ export interface IStorage {
   insertSubmission(sub: any): Promise<any>;
   insertUniqueCheckin(sub: any): Promise<{ duplicate: boolean; record: any }>;
   getSubmissions(sessionId: string): Promise<any[]>;
-  updateSubmission(id: string, updates: any): Promise<any>;
+  updateSubmission(id: string, updates: any, audit?: any): Promise<any>;
   getSubmission(id: string): Promise<any | undefined>;
   getClassesByHost(hostId: string, includeArchived?: boolean): Promise<any[]>;
   getClassById(id: string, hostId: string): Promise<any | undefined>;
@@ -36,7 +36,12 @@ export interface IStorage {
   getCorrectionRequests(sessionId: string, hostId: string): Promise<any[]>;
   getCorrectionRequest(id: string, hostId: string): Promise<any | undefined>;
   createCorrectionRequest(hostId: string, data: any): Promise<any>;
-  reviewCorrectionRequest(id: string, hostId: string, data: any): Promise<any | undefined>;
+  reviewCorrectionRequest(
+    id: string,
+    hostId: string,
+    data: any,
+    approvedException?: { data: any; audit: any },
+  ): Promise<any | undefined>;
   getAttendanceAudits(sessionId: string, hostId: string): Promise<any[]>;
   createAttendanceAudit(hostId: string, data: any): Promise<any>;
   // --- User Face Encodings (for face recognition) ---

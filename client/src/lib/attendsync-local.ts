@@ -54,12 +54,15 @@ export type AttendanceRecord = {
 export type CorrectionRequest = {
   id: string;
   sessionId: string;
+  checkinId?: string;
   participantId: string;
   participantName: string;
+  submittedByName?: string;
   reason: string;
-  status: "pending" | "approved" | "rejected";
+  status: "pending" | "approved" | "rejected" | "dismissed";
   submittedAt: string;
   reviewedAt?: string;
+  reviewedBy?: string;
   reviewNote?: string;
 };
 
@@ -67,8 +70,9 @@ export type CorrectionAudit = {
   id: string;
   sessionId: string;
   checkinId: string;
+  participantId?: string;
   previousStatus: string;
-  status: "present" | "late";
+  status: AttendanceStatus;
   reason: string;
   changedAt: string;
   changedBy: string;

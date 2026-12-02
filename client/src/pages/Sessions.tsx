@@ -146,7 +146,9 @@ export default function SessionsPage() {
     let excused = 0;
     for (const session of reportSessions) {
       const snapshot = session.expectedParticipants;
-      if (snapshot?.length && !snapshot.some(item => item.id === participant.id)) continue;
+      if (snapshot?.length
+        ? !snapshot.some(item => item.id === participant.id)
+        : !currentRoster.some(item => item.id === participant.id)) continue;
       const exception = exceptions.find(item => item.sessionId === session.id && item.participantId === participant.id);
       if (exception?.status === "excused") {
         excused += 1;
@@ -171,7 +173,7 @@ export default function SessionsPage() {
   const sessionReports = reportSessions.map(session => {
     const sessionRoster = session.expectedParticipants?.length
       ? session.expectedParticipants.map(person => ({ ...person, classId: session.classId, active: true } as Participant))
-      : reportRoster;
+      : currentRoster;
     const eligiblePeople = sessionRoster.filter(person => !exceptions.some(
       exception => exception.sessionId === session.id
         && exception.participantId === person.id
@@ -195,7 +197,9 @@ export default function SessionsPage() {
     };
   });
   const participantSessionDetails = reportRoster.flatMap(person => reportSessions.filter(session =>
-    !session.expectedParticipants?.length || session.expectedParticipants.some(item => item.id === person.id),
+    session.expectedParticipants?.length
+      ? session.expectedParticipants.some(item => item.id === person.id)
+      : currentRoster.some(item => item.id === person.id),
   ).map(session => {
     const excused = exceptions.some(item => item.sessionId === session.id && item.participantId === person.id && item.status === "excused");
     const checkin = firstCheckinForParticipant(session, person);
@@ -261,7 +265,7 @@ export default function SessionsPage() {
           children: [
             new Paragraph({ text: `Attendance report: ${reportClass.name}`, heading: HeadingLevel.HEADING_1 }),
             new Paragraph({ text: `Date range: ${reportPeriod}` }),
-            new Paragraph({ text: `Closed sessions: ${reportSessions.length} · Active roster entries: ${reportRoster.length}` }),
+            new Paragraph({ text: `Closed sessions: ${reportSessions.length} · Participants in recorded rosters: ${reportRoster.length}` }),
             new Paragraph({ text: `Attendance rate: ${reportAttendanceRate === null ? "Not available" : `${reportAttendanceRate}%`} (${reportTotals.attended} attended / ${reportTotals.eligible} eligible participant-sessions).` }),
             new Paragraph({ text: `On-time rate: ${reportOnTimeRate === null ? "Not available" : `${reportOnTimeRate}%`} (${reportTotals.attended - reportTotals.late} on time / ${reportTotals.attended} attended).` }),
             new Paragraph({ text: `Late arrivals: ${reportTotals.late} · Unexcused absences: ${reportTotals.absent} · Excused absences: ${reportTotals.excused}.` }),
@@ -311,7 +315,7 @@ export default function SessionsPage() {
                 ] })),
               ],
             }),
-            new Paragraph({ text: "Data note: the roster, excused records, and report are browser-local. The current active roster is applied to each closed session in this date range; older roster changes are not versioned." }),
+            new Paragraph({ text: "Data note: each closed session uses its saved roster snapshot. Approved excused absences are excluded from that participant-session denominator. Older sessions without a saved roster snapshot use the current active class roster." }),
           ],
         }],
       });
@@ -455,7 +459,7 @@ export default function SessionsPage() {
           </div>
           {!!(rangeStart && rangeEnd && rangeStart > rangeEnd) && <p role="alert" className="border-b border-destructive/25 bg-destructive/5 px-5 py-3 text-xs text-destructive" data-testid="status-invalid-report-range">The start date must be on or before the end date.</p>}
           {!reportClass ? (
-            <div className="px-6 py-10 text-center" data-testid="empty-report-class"><p className="font-display font-extrabold">Choose a class to see its report</p><p className="mt-1 text-xs text-muted-foreground">Reports use the roster saved for that class in this browser.</p></div>
+            <div className="px-6 py-10 text-center" data-testid="empty-report-class"><p className="font-display font-extrabold">Choose a class to see its report</p><p className="mt-1 text-xs text-muted-foreground">Reports use records saved to your organizer account.</p></div>
           ) : !reportRoster.length ? (
             <div className="px-6 py-10 text-center" data-testid="empty-report-roster"><p className="font-display font-extrabold">No active roster is available</p><p className="mt-1 text-xs text-muted-foreground">Add expected participants to this class before calculating attendance.</p><Link href="/classes" className="mt-3 inline-flex text-xs font-bold text-primary underline-offset-4 hover:underline" data-testid="link-report-manage-roster">Manage class roster</Link></div>
           ) : !reportSessions.length ? (
@@ -464,7 +468,7 @@ export default function SessionsPage() {
             <>
               <div className="border-b border-border px-5 py-4 sm:px-6">
                 <h3 className="font-display text-lg font-extrabold">Participant records</h3>
-                <p className="mt-1 text-[11px] leading-5 text-muted-foreground">{reportClass.name} · {reportSessions.length} closed session{reportSessions.length === 1 ? "" : "s"} · {reportRoster.length} active roster entries · Click a participant to see supporting sessions.</p>
+                <p className="mt-1 text-[11px] leading-5 text-muted-foreground">{reportClass.name} · {reportSessions.length} closed session{reportSessions.length === 1 ? "" : "s"} · {reportRoster.length} participants in the recorded rosters · Click a participant to see supporting sessions.</p>
               </div>
               <div className="divide-y divide-border/70">
                 {participantReports.map(person => (
@@ -491,7 +495,7 @@ export default function SessionsPage() {
                 ))}
               </div>
               <div className="border-t border-border bg-muted/30 px-5 py-3 text-[10px] leading-5 text-muted-foreground sm:px-6" data-testid="report-method-note">
-                Method for {reportPeriod}: each currently active roster member is expected at each closed session in this date range; approved excused sessions are removed from that person’s denominator. Check-ins match participant ID when available, otherwise exact name. The roster, excused records, and report are browser-local; older roster changes are not versioned. On-time or late is derived from the session start, saved check-in time, and grace period unless a host correction overrides it.
+                Method for {reportPeriod}: each session’s saved roster snapshot defines who was expected; approved excused sessions are removed from that person’s denominator. Older sessions without a snapshot use the current active roster. On-time or late is derived from the session start, check-in time, and grace period unless a host correction overrides it.
               </div>
               <div className="border-t border-border px-5 py-4 sm:px-6">
                 <h3 className="font-display text-base font-extrabold">Session-by-session trend</h3>
@@ -541,7 +545,7 @@ export default function SessionsPage() {
               </article>;
             })}</div>}
         </section>
-        <p className="mt-4 flex items-start gap-2 text-[11px] leading-5 text-muted-foreground"><AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-accent" />Class rates use the roster and excused records saved in this browser; removed members and older roster changes are not versioned. Session exports include recorded check-ins and the session’s late rule.</p>
+        <p className="mt-4 flex items-start gap-2 text-[11px] leading-5 text-muted-foreground"><AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-accent" />Session roster snapshots preserve the expected participants for new sessions. Legacy sessions without a snapshot use the current active roster. Exports include the same date range, denominator, status rules, and recorded check-in times shown here.</p>
       </main>
     </AttendSyncFrame>
   );

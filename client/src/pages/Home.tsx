@@ -68,7 +68,7 @@ export default function Home() {
               <div><p className="font-data text-[9px] uppercase tracking-[.16em] text-primary">Your workspace</p><h2 className="mt-1 font-display text-xl font-extrabold">{isAuthenticated ? `Welcome back${user?.username ? `, ${user.username}` : ""}` : "The register, organized"}</h2></div>
               <span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-secondary text-primary"><BookOpenCheck className="h-5 w-5" /></span>
             </div>
-            <p className="mt-2 max-w-xl text-sm leading-6 text-muted-foreground">Start a meeting, manage continuing classes, or review previous sessions. Class details and participant rosters in this version are stored in this browser.</p>
+            <p className="mt-2 max-w-xl text-sm leading-6 text-muted-foreground">Start a meeting, manage continuing classes, or review previous sessions. Your classes, rosters, and attendance records are saved to your organizer account.</p>
             <div className="mt-5 flex flex-wrap gap-2">
               <Link href="/classes" data-testid="link-manage-classes" className="inline-flex min-h-10 items-center gap-2 rounded-lg border border-border bg-background px-3.5 text-xs font-bold transition hover:border-primary/40"><UsersRound className="h-4 w-4 text-primary" /> Manage classes</Link>
               <Link href="/sessions" data-testid="link-session-history" className="inline-flex min-h-10 items-center gap-2 rounded-lg border border-border bg-background px-3.5 text-xs font-bold transition hover:border-primary/40"><History className="h-4 w-4 text-primary" /> Session history</Link>
@@ -84,7 +84,7 @@ export default function Home() {
         </section>
 
         <section className="mt-5 flex flex-col gap-4 rounded-2xl border border-border bg-background/65 p-5 sm:flex-row sm:items-center sm:justify-between sm:p-6">
-          <div><p className="font-data text-[9px] uppercase tracking-[.16em] text-muted-foreground">Useful distinction</p><h2 className="mt-1 font-display text-lg font-extrabold">Attendance rates with a visible denominator.</h2><p className="mt-1 max-w-2xl text-xs leading-5 text-muted-foreground">The class report uses closed sessions, the active roster saved in this browser, and approved excused absences. It shows the date range and calculation; past roster changes are not versioned yet.</p></div>
+          <div><p className="font-data text-[9px] uppercase tracking-[.16em] text-muted-foreground">Useful distinction</p><h2 className="mt-1 font-display text-lg font-extrabold">Attendance rates with a visible denominator.</h2><p className="mt-1 max-w-2xl text-xs leading-5 text-muted-foreground">Reports use each closed session’s saved roster snapshot and approved excused absences. The date range and denominator are shown with every rate.</p></div>
           <Link href="/sessions" data-testid="link-home-history" className="inline-flex min-h-10 shrink-0 items-center justify-center gap-2 rounded-lg border border-border bg-card px-3.5 text-xs font-bold transition hover:border-primary/40">Review history <ArrowRight className="h-3.5 w-3.5" /></Link>
         </section>
       </main>

@@ -69,21 +69,23 @@ const certPath = join(certDir, "server.crt");
 
         import { initDb } from "./sqlite";
 
-// Use HTTPS only in production, not in development (avoids proxy SSL issues)
-if (process.env.NODE_ENV === "production" && existsSync(keyPath) && existsSync(certPath)) {
+// Replit and other hosted environments terminate HTTPS at their proxy. Keep
+// local certificate files from silently turning the production app into HTTPS.
+// Local HTTPS remains an explicit opt-in for a trusted local setup.
+if (process.env.ATTENDSYNC_ENABLE_LOCAL_HTTPS === "true" && existsSync(keyPath) && existsSync(certPath)) {
   try {
     const key = readFileSync(keyPath, "utf-8");
     const cert = readFileSync(certPath, "utf-8");
     httpServer = https.createServer({ key, cert }, app);
-    console.log("🔒 HTTPS server enabled");
+    console.log("Local HTTPS server enabled by explicit configuration.");
   } catch (err) {
-    console.warn("⚠️ Failed to load HTTPS certs, falling back to HTTP:", err);
+    console.warn("Local HTTPS could not be enabled; falling back to HTTP:", err);
     httpServer = createServer(app);
   }
 } else {
   httpServer = createServer(app);
-  if (process.env.NODE_ENV === "production") {
-    console.log("ℹ️  HTTP mode - for HTTPS, run: node generate-cert.js");
+  if (process.env.ATTENDSYNC_ENABLE_LOCAL_HTTPS === "true") {
+    console.warn("Local HTTPS was requested but certificate files are missing; using HTTP.");
   }
 }
 

@@ -255,10 +255,12 @@ export class SQLiteStorage implements IStorage {
       checkinId: row.checkin_id || undefined,
       participantId: row.participant_id,
       participantName: row.participant_name,
+      submittedByName: row.submitted_by_name || undefined,
       reason: row.reason,
       status: row.status,
       submittedAt: row.submitted_at,
       reviewedAt: row.reviewed_at || undefined,
+      reviewedBy: row.reviewed_by || undefined,
       reviewNote: row.review_note || undefined,
     }));
   }
@@ -271,10 +273,12 @@ export class SQLiteStorage implements IStorage {
       checkinId: row.checkin_id || undefined,
       participantId: row.participant_id,
       participantName: row.participant_name,
+      submittedByName: row.submitted_by_name || undefined,
       reason: row.reason,
       status: row.status,
       submittedAt: row.submitted_at,
       reviewedAt: row.reviewed_at || undefined,
+      reviewedBy: row.reviewed_by || undefined,
       reviewNote: row.review_note || undefined,
     };
   }
@@ -282,30 +286,89 @@ export class SQLiteStorage implements IStorage {
     const id = data.id || randomUUID();
     db.prepare(`
       INSERT INTO correction_requests
-        (id, host_id, session_id, checkin_id, participant_id, participant_name, reason, status, submitted_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?)
-    `).run(id, hostId, data.sessionId, data.checkinId || null, data.participantId, data.participantName, data.reason, data.submittedAt);
+        (id, host_id, session_id, checkin_id, participant_id, participant_name, submitted_by_name, reason, status, submitted_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?)
+    `).run(
+      id,
+      hostId,
+      data.sessionId,
+      data.checkinId || null,
+      data.participantId,
+      data.participantName,
+      data.submittedByName || null,
+      data.reason,
+      data.submittedAt,
+    );
     return (await this.getCorrectionRequests(data.sessionId, hostId)).find((request: any) => request.id === id);
   }
-  async reviewCorrectionRequest(id: string, hostId: string, data: any) {
-    const result = db.prepare(`
-      UPDATE correction_requests SET status = ?, reviewed_at = ?, reviewed_by = ?, review_note = ?
-      WHERE id = ? AND host_id = ? AND status = 'pending'
-    `).run(data.status, data.reviewedAt, data.reviewedBy, data.reviewNote || null, id, hostId);
-    if (!result.changes) return undefined;
-    const row = db.prepare("SELECT * FROM correction_requests WHERE id = ? AND host_id = ?").get(id, hostId) as any;
-    return {
-      id: row.id,
-      sessionId: row.session_id,
-      checkinId: row.checkin_id || undefined,
-      participantId: row.participant_id,
-      participantName: row.participant_name,
-      reason: row.reason,
-      status: row.status,
-      submittedAt: row.submitted_at,
-      reviewedAt: row.reviewed_at || undefined,
-      reviewNote: row.review_note || undefined,
-    };
+  async reviewCorrectionRequest(id: string, hostId: string, data: any, approvedException?: { data: any; audit: any }) {
+    const review = db.transaction(() => {
+      const result = db.prepare(`
+        UPDATE correction_requests SET status = ?, reviewed_at = ?, reviewed_by = ?, review_note = ?
+        WHERE id = ? AND host_id = ? AND status = 'pending'
+      `).run(data.status, data.reviewedAt, data.reviewedBy, data.reviewNote || null, id, hostId);
+      if (!result.changes) return undefined;
+
+      if (approvedException) {
+        const { data: exception, audit } = approvedException;
+        db.prepare(`
+          INSERT INTO attendance_exceptions
+            (id, host_id, session_id, participant_id, participant_name, status, reason, changed_at, changed_by, previous_status)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          ON CONFLICT(session_id, participant_id) DO UPDATE SET
+            host_id = excluded.host_id,
+            participant_name = excluded.participant_name,
+            status = excluded.status,
+            reason = excluded.reason,
+            changed_at = excluded.changed_at,
+            changed_by = excluded.changed_by,
+            previous_status = excluded.previous_status
+        `).run(
+          exception.id || randomUUID(),
+          hostId,
+          exception.sessionId,
+          exception.participantId,
+          exception.participantName,
+          exception.status,
+          exception.reason,
+          exception.changedAt,
+          exception.changedBy,
+          exception.previousStatus || null,
+        );
+        db.prepare(`
+          INSERT INTO attendance_audit
+            (id, host_id, session_id, checkin_id, participant_id, previous_status, status, reason, changed_at, changed_by)
+          VALUES (?, ?, ?, NULL, ?, ?, ?, ?, ?, ?)
+        `).run(
+          audit.id || randomUUID(),
+          hostId,
+          exception.sessionId,
+          exception.participantId,
+          audit.previousStatus,
+          audit.status,
+          audit.reason,
+          audit.changedAt,
+          audit.changedBy,
+        );
+      }
+
+      const row = db.prepare("SELECT * FROM correction_requests WHERE id = ? AND host_id = ?").get(id, hostId) as any;
+      return {
+        id: row.id,
+        sessionId: row.session_id,
+        checkinId: row.checkin_id || undefined,
+        participantId: row.participant_id,
+        participantName: row.participant_name,
+        submittedByName: row.submitted_by_name || undefined,
+        reason: row.reason,
+        status: row.status,
+        submittedAt: row.submitted_at,
+        reviewedAt: row.reviewed_at || undefined,
+        reviewedBy: row.reviewed_by || undefined,
+        reviewNote: row.review_note || undefined,
+      };
+    });
+    return review();
   }
   async getAttendanceAudits(sessionId: string, hostId: string) {
     const rows = db.prepare(
@@ -335,12 +398,33 @@ export class SQLiteStorage implements IStorage {
     );
     return { ...data, id };
   }
-  async updateSubmission(id: string, updates: any) {
-    const row = db.prepare('SELECT * FROM submissions WHERE id = ?').get(id) as { data: string } | undefined;
-    if (!row) return undefined;
-    const updated = { ...JSON.parse(row.data), ...updates };
-    db.prepare('UPDATE submissions SET data = ? WHERE id = ?').run(JSON.stringify(updated), id);
-    return updated;
+  async updateSubmission(id: string, updates: any, audit?: any) {
+    const update = db.transaction(() => {
+      const row = db.prepare('SELECT * FROM submissions WHERE id = ?').get(id) as { data: string } | undefined;
+      if (!row) return undefined;
+      const updated = { ...JSON.parse(row.data), ...updates };
+      db.prepare('UPDATE submissions SET data = ? WHERE id = ?').run(JSON.stringify(updated), id);
+      if (audit) {
+        db.prepare(`
+          INSERT INTO attendance_audit
+            (id, host_id, session_id, checkin_id, participant_id, previous_status, status, reason, changed_at, changed_by)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `).run(
+          audit.id || randomUUID(),
+          audit.hostId,
+          audit.sessionId,
+          audit.checkinId || id,
+          audit.participantId || updated.participantId || null,
+          audit.previousStatus,
+          audit.status,
+          audit.reason,
+          audit.changedAt,
+          audit.changedBy,
+        );
+      }
+      return updated;
+    });
+    return update();
   }
   async updateUser(id: string, updates: any) {
     const user = await this.getUser(id);

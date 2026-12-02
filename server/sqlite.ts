@@ -135,4 +135,9 @@ export function initDb() {
     );
     CREATE INDEX IF NOT EXISTS attendance_audit_by_session ON attendance_audit(host_id, session_id, changed_at);
   `);
+
+  const correctionRequestColumns = db.pragma("table_info(correction_requests)") as Array<{ name: string }>;
+  if (!correctionRequestColumns.some(column => column.name === "submitted_by_name")) {
+    db.exec("ALTER TABLE correction_requests ADD COLUMN submitted_by_name TEXT");
+  }
 }

@@ -3,15 +3,16 @@ import { createServer, type Server } from "http";
 import { storage } from "./storage";
 import { requireAuth, issueToken } from "./auth";
 import { randomBytes, randomUUID, scryptSync, timingSafeEqual } from "crypto";
+import { networkInterfaces } from "os";
 import { wss } from "./index";
 import { readFileSync } from "fs";
 import { join } from "path";
 import { z } from "zod";
+import * as XLSX from "xlsx";
 
 // Helper: Get Local IP Address
 const getLocalIpAddress = () => {
-  const os = require("os");
-  const interfaces = os.networkInterfaces();
+  const interfaces = networkInterfaces();
   let localIp = "127.0.0.1";
   for (const name of Object.keys(interfaces)) {
     for (const iface of interfaces[name] || []) {
@@ -71,8 +72,14 @@ const exceptionInputSchema = z.object({
 });
 const correctionRequestInputSchema = z.object({
   sessionId: z.string().min(1),
-  checkinId: z.string().min(1),
+  checkinId: z.string().min(1).optional(),
+  participantName: z.string().trim().min(1).max(120).optional(),
+  identifier: z.string().trim().max(120).optional().default(""),
+  submittedByName: z.string().trim().max(120).optional().default(""),
   reason: z.string().trim().min(1).max(1000),
+}).refine(data => Boolean(data.checkinId || data.participantName), {
+  path: ["participantName"],
+  message: "Choose a check-in or enter the participant's name.",
 });
 
 function parseTimestamp(value: number | string) {
@@ -151,6 +158,15 @@ export function broadcastToClients(event: string, data: any) {
 }
 
 export async function registerRoutes(httpServer: Server, app: Express): Promise<Server> {
+  // Keep biometric collection and matching unavailable until consent, retention,
+  // and real-device validation policies are settled. Stored legacy records remain untouched.
+  app.use("/api/face", (_req, res) => {
+    res.status(410).json({ error: "Face matching is not available. Use the account-free check-in flow instead." });
+  });
+  app.post("/api/search-user", (_req, res) => {
+    res.status(410).json({ error: "Face-based attendee search is not available. Use the class roster check-in flow instead." });
+  });
+
   // Get server info (IP address and port) for generating correct share links
   app.get("/api/server-info", (req: Request, res: Response) => {
     const port = parseInt(process.env.PORT || "3001", 10);
@@ -287,13 +303,9 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
 
   // --- Get Current Active Session ---
   app.get("/api/session/active", async (req: Request, res: Response) => {
-    try {
-      const session = await storage.getActiveSession();
-      res.json({ session: publicSession(session) });
-    } catch (err) {
-      console.error("Error fetching active session:", err);
-      res.status(500).json({ error: "The active session could not be loaded." });
-    }
+    // Do not disclose a host's active session to every visitor. Attendees use a
+    // session link or short code, both of which are validated by dedicated routes.
+    res.json({ session: null });
   });
 
   app.get("/api/host/session/active", requireAuth, async (req, res) => {
@@ -310,7 +322,10 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
 
   app.get("/api/sessions/public/:id", async (req, res) => {
     try {
-      const session = await storage.getSessionByJoinCode(req.params.id);
+      const byId = await storage.getSession(req.params.id);
+      const session = byId?.status === "completed"
+        ? byId
+        : await storage.getSessionByJoinCode(req.params.id);
       if (!session) return res.status(404).json({ error: "This session link is not active." });
       res.json({ session: publicSession(session) });
     } catch {
@@ -332,52 +347,52 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
 
   // --- Get All Available Sessions (Network Scanning) ---
   app.get("/api/sessions/available", (req: Request, res: Response) => {
-    try {
-      void storage.getActiveSession()
-        .then(session => res.json({ sessions: session ? [publicSession(session)] : [] }))
-        .catch(() => res.status(500).json({ error: "Open sessions could not be loaded." }));
-    } catch (err) {
-      console.error("Error fetching available sessions:", err);
-      res.status(500).json({ error: "Open sessions could not be loaded." });
-    }
+    // Public discovery is intentionally disabled; a host must share the link or code.
+    res.json({ sessions: [] });
   });
 
   // --- Attendance Summary Report ---
   app.get("/api/summary/:sessionId", requireAuth, async (req: Request, res: Response) => {
-    const submissions = await storage.getSubmissions(req.params.sessionId);
-    if (!submissions || submissions.length === 0) {
-      return res.status(404).json({ error: "No submissions found for this session" });
+    try {
+      const user = requestUser(req);
+      const session = user ? await storage.getSessionByHost(req.params.sessionId, user.id) : undefined;
+      if (!session) return res.status(404).json({ error: "Session not found." });
+      const submissions = await storage.getSubmissions(session.id);
+      const summary: Record<string, { present: number; late: number; total: number }> = {};
+      for (const sub of submissions) {
+        const name = sub.clientName || "Unknown";
+        if (!summary[name]) summary[name] = { present: 0, late: 0, total: 0 };
+        if (sub.status === "present") summary[name].present++;
+        if (sub.status === "late") summary[name].late++;
+        summary[name].total++;
+      }
+      res.json({ sessionId: session.id, summary });
+    } catch {
+      res.status(500).json({ error: "The attendance summary could not be loaded." });
     }
-    // Group by clientName and summarize attendance
-    const summary: Record<string, { present: number; late: number; total: number }> = {};
-    for (const sub of submissions) {
-      const name = sub.clientName || "Unknown";
-      if (!summary[name]) summary[name] = { present: 0, late: 0, total: 0 };
-      if (sub.status === "present") summary[name].present++;
-      if (sub.status === "late") summary[name].late++;
-      summary[name].total++;
-    }
-    res.json({ sessionId: req.params.sessionId, summary });
   });
   // --- Export Submissions as Excel ---
   app.get("/api/export/submissions/:sessionId", requireAuth, async (req: Request, res: Response) => {
-    const XLSX = require("xlsx");
-    const submissions = await storage.getSubmissions(req.params.sessionId);
-    if (!submissions || submissions.length === 0) {
-      return res.status(404).json({ error: "No submissions found for this session" });
+    try {
+      const user = requestUser(req);
+      const session = user ? await storage.getSessionByHost(req.params.sessionId, user.id) : undefined;
+      if (!session) return res.status(404).json({ error: "Session not found." });
+      const submissions = await storage.getSubmissions(session.id);
+      if (!submissions.length) return res.status(404).json({ error: "No submissions found for this session." });
+      const rows = submissions.map((submission: any) => ({
+        ...submission,
+        data: typeof submission.data === "string" ? submission.data : JSON.stringify(submission.data),
+      }));
+      const worksheet = XLSX.utils.json_to_sheet(rows);
+      const workbook = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(workbook, worksheet, "Submissions");
+      const buffer = XLSX.write(workbook, { type: "buffer", bookType: "xlsx" });
+      res.setHeader("Content-Disposition", `attachment; filename=submissions_${session.id}.xlsx`);
+      res.setHeader("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+      res.send(buffer);
+    } catch {
+      res.status(500).json({ error: "The check-in export could not be created." });
     }
-    // Flatten data for export
-    const rows = submissions.map((s: any) => ({
-      ...s,
-      data: typeof s.data === "string" ? s.data : JSON.stringify(s.data),
-    }));
-    const worksheet = XLSX.utils.json_to_sheet(rows);
-    const workbook = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(workbook, worksheet, "Submissions");
-    const buffer = XLSX.write(workbook, { type: "buffer", bookType: "xlsx" });
-    res.setHeader("Content-Disposition", `attachment; filename=submissions_${req.params.sessionId}.xlsx`);
-    res.setHeader("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
-    res.send(buffer);
   });
   // --- Helper: Get Local IP Address ---
   app.get("/api/network/local-ip", (_req: Request, res: Response) => {
@@ -741,9 +756,8 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
         changedBy: user.username,
         previousStatus,
       };
-      const updated = await storage.updateSubmission(req.params.id, { status, manualOverride: true, correction });
-      if (!updated) return res.status(404).json({ error: "Check-in not found." });
-      await storage.createAttendanceAudit(user.id, {
+      const updated = await storage.updateSubmission(req.params.id, { status, manualOverride: true, correction }, {
+        hostId: user.id,
         sessionId: session.id,
         checkinId: current.id,
         participantId: current.participantId,
@@ -753,6 +767,7 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
         changedAt: correction.changedAt,
         changedBy: user.username,
       });
+      if (!updated) return res.status(404).json({ error: "Check-in not found." });
       res.json(updated);
     } catch {
       res.status(500).json({ error: "The check-in could not be corrected." });
@@ -810,21 +825,59 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
 
   app.post("/api/correction-requests", async (req, res) => {
     const parsed = correctionRequestInputSchema.safeParse(req.body);
-    if (!parsed.success) return res.status(400).json({ error: "Choose a check-in and enter a reason." });
+    if (!parsed.success) return res.status(400).json({ error: "Choose a check-in or enter a participant name, then explain what should be reviewed." });
     try {
-      const checkin = await storage.getSubmission(parsed.data.checkinId);
-      if (!checkin || checkin.sessionId !== parsed.data.sessionId) return res.status(404).json({ error: "Check-in not found." });
-      const session = await storage.getSession(checkin.sessionId);
+      const session = await storage.getSession(parsed.data.sessionId);
       if (!session) return res.status(404).json({ error: "Session not found." });
+      const checkin = parsed.data.checkinId
+        ? await storage.getSubmission(parsed.data.checkinId)
+        : undefined;
+      if (parsed.data.checkinId && (!checkin || checkin.sessionId !== session.id)) {
+        return res.status(404).json({ error: "Check-in not found." });
+      }
+
+      let participantId = checkin?.participantId;
+      let participantName = checkin?.clientName || parsed.data.participantName || "";
+      if (!checkin) {
+        const expected = Array.isArray(session.expectedParticipants)
+          ? session.expectedParticipants
+          : await storage.getParticipants(session.classId, session.hostId);
+        const nameMatches = expected.filter((person: any) => normalizeName(person.name) === normalizeName(parsed.data.participantName));
+        const identifier = parsed.data.identifier.trim().toLocaleLowerCase();
+        const matches = identifier
+          ? nameMatches.filter((person: any) => String(person.identifier || "").trim().toLocaleLowerCase() === identifier)
+          : nameMatches;
+        if (nameMatches.length > 1 && !identifier) {
+          return res.status(409).json({ error: "More than one roster entry has that name. Enter the identifier the host uses." });
+        }
+        const participant = matches.length === 1 ? matches[0] : undefined;
+        if (!participant) return res.status(404).json({ error: "The host could not match that person to this session's roster." });
+        if (participant.identifier && !identifier) {
+          return res.status(400).json({ error: "Enter the roster identifier the host uses for this participant." });
+        }
+        if (participant.identifier && String(participant.identifier).trim().toLocaleLowerCase() !== identifier) {
+          return res.status(403).json({ error: "The identifier does not match this participant's roster entry." });
+        }
+        participantId = participant.id;
+        participantName = participant.name;
+        if ((await storage.getSubmissions(session.id)).some((row: any) => row.participantId === participantId)) {
+          return res.status(409).json({ error: "This participant already has a check-in. Submit a check-in correction request instead." });
+        }
+      }
+
       const existing = await storage.getCorrectionRequests(session.id, session.hostId);
-      if (existing.some((item: any) => item.checkinId === checkin.id && item.status === "pending")) {
+      const duplicate = checkin
+        ? existing.some((item: any) => item.checkinId === checkin.id && item.status === "pending")
+        : existing.some((item: any) => !item.checkinId && item.participantId === participantId && item.status === "pending");
+      if (duplicate) {
         return res.status(409).json({ error: "A correction request for this check-in is already awaiting review." });
       }
       const created = await storage.createCorrectionRequest(session.hostId, {
         sessionId: session.id,
-        checkinId: checkin.id,
-        participantId: checkin.participantId,
-        participantName: checkin.clientName,
+        checkinId: checkin?.id,
+        participantId,
+        participantName,
+        submittedByName: parsed.data.submittedByName.trim() || parsed.data.participantName || participantName,
         reason: parsed.data.reason,
         submittedAt: new Date().toISOString(),
       });
@@ -845,11 +898,49 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
       if (!user) return res.status(401).json({ error: "Sign in to review requests." });
       const request = await storage.getCorrectionRequest(req.params.id, user.id);
       if (!request || request.status !== "pending") return res.status(404).json({ error: "Pending request not found." });
+      const session = await storage.getSessionByHost(request.sessionId, user.id);
+      if (!session) return res.status(404).json({ error: "Session not found." });
+      let approvedException: { data: any; audit: any } | undefined;
+      if (!request.checkinId && parsed.data.status === "approved") {
+        if (session.status !== "completed") {
+          return res.status(409).json({ error: "Close the session before approving an absence." });
+        }
+        const checkins = await storage.getSubmissions(session.id);
+        if (checkins.some((row: any) => row.participantId === request.participantId)) {
+          return res.status(409).json({ error: "This participant has a check-in. Review it as a check-in correction instead." });
+        }
+        const previousException = (await storage.getAttendanceExceptions(session.id, user.id))
+          .find((item: any) => item.participantId === request.participantId);
+        if (previousException?.status !== "excused") {
+          const changedAt = new Date().toISOString();
+          const previousStatus = previousException?.status || "absent";
+          const exception = {
+            sessionId: session.id,
+            participantId: request.participantId,
+            participantName: request.participantName,
+            status: "excused",
+            reason: request.reason,
+            changedAt,
+            changedBy: user.username,
+            previousStatus,
+          };
+          approvedException = {
+            data: exception,
+            audit: {
+              previousStatus,
+              status: "excused",
+              reason: request.reason,
+              changedAt,
+              changedBy: user.username,
+            },
+          };
+        }
+      }
       const reviewed = await storage.reviewCorrectionRequest(req.params.id, user.id, {
         ...parsed.data,
         reviewedAt: new Date().toISOString(),
         reviewedBy: user.username,
-      });
+      }, approvedException);
       if (!reviewed) return res.status(404).json({ error: "Pending request not found." });
       res.json(reviewed);
     } catch {
