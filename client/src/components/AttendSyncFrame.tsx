@@ -19,17 +19,17 @@ export function AttendSyncFrame({ children }: { children: ReactNode }) {
   const brandHref = publicRoute ? `/client${window.location.search}` : "/host";
   return (
     <div className="min-h-[100dvh] bg-background text-foreground">
-      <header className="sticky top-0 z-40 border-b border-border/90 bg-background/95 px-4 py-3 backdrop-blur">
+      <header className="sticky top-0 z-40 border-b border-border/90 bg-card/90 px-4 py-2.5 backdrop-blur-xl">
         <div className="mx-auto flex max-w-6xl items-center justify-between gap-4">
           <Brand href={brandHref} />
           {!publicRoute && location.startsWith("/host") && <Link href="/host" aria-current={location === "/host" ? "page" : undefined} className={`min-h-9 rounded-md px-3 py-2 text-sm ${location === "/host" ? "bg-primary/10 font-semibold text-primary" : "text-muted-foreground hover:bg-muted"}`} data-testid="nav-sessions">Sessions</Link>}
-          {publicRoute && <span className="text-xs font-medium tracking-wide text-muted-foreground">NO ATTENDEE ACCOUNT</span>}
+          {publicRoute && <span className="rounded-sm border border-border px-2 py-1 font-data text-[10px] font-medium uppercase tracking-[.12em] text-muted-foreground">No attendee account</span>}
         </div>
       </header>
       <div className="min-h-[calc(100dvh-57px)]">
         {children}
       </div>
-      {!location.startsWith("/projector") && <footer className="border-t border-border px-4 py-4 text-center text-xs text-muted-foreground">AttendSync <span className="mx-1 text-border">/</span> private by session</footer>}
+      {!location.startsWith("/projector") && <footer className="border-t border-border/80 px-4 py-4 text-center text-xs text-muted-foreground">AttendSync <span className="mx-1 text-border">/</span> private by session</footer>}
     </div>
   );
 }

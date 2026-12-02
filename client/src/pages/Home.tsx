@@ -17,7 +17,7 @@ export default function Home() {
 
   return (
     <AttendSyncFrame>
-      <main className="mx-auto max-w-md px-4 py-12 sm:py-20" data-testid="page-entry">
+      <main className="page-arrive mx-auto max-w-md px-4 py-12 sm:py-20" data-testid="page-entry">
         <header className="mb-7">
           <p className="text-sm font-semibold text-primary">Host workspace</p>
           <h1 className="mt-2 font-display text-3xl font-bold tracking-tight">Sign in to AttendSync</h1>

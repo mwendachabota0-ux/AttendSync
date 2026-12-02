@@ -277,8 +277,8 @@ export function registerCoreRoutes(app: Express) {
     const normalizedExceptions = workspace.attendanceExceptions.map(exception => ({
       ...exception,
       meetingId: workspace.meeting.id,
-      attendeeId: exception.participantId,
-      attendeeName: exception.participantName,
+      attendeeId: exception.attendeeId,
+      attendeeName: exception.name,
       createdAt: exception.changedAt,
     }));
     const normalizedAudits = correctionAudits

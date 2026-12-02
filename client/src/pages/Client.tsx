@@ -234,7 +234,7 @@ export default function ClientView() {
 
   return (
     <AttendSyncFrame>
-      <main className="mx-auto max-w-xl px-4 py-7 sm:px-7 sm:py-10">
+       <main className="page-arrive mx-auto max-w-xl px-4 py-7 sm:px-7 sm:py-10">
         <header className="mb-6">
           <p className="text-sm font-semibold text-primary">Attendee check-in</p>
           <h1 className="mt-1 font-display text-3xl font-bold tracking-tight">Join a session</h1>
@@ -278,7 +278,7 @@ export default function ClientView() {
             <form onSubmit={submitCheckin} className="space-y-4">
               <div className="space-y-2"><Label htmlFor="attendee-name">Your name *</Label><Input id="attendee-name" value={name} onChange={event => setName(event.target.value)} required autoComplete="name" readOnly={returningAttendee} data-testid="input-attendee-name" /></div>
               {returningAttendee && <p className="text-xs text-muted-foreground" role="status">You’re registered for this session. Your registration details stay saved here.</p>}
-              {session.rotatingCodeEnabled && <div className="space-y-2"><Label htmlFor="attendee-room-code">Room code <span className="font-normal text-muted-foreground">If shown by the host</span></Label><Input id="attendee-room-code" value={roomCode} onChange={event => setRoomCode(event.target.value.toUpperCase())} autoComplete="one-time-code" autoCapitalize="characters" spellCheck={false} maxLength={12} data-testid="input-attendee-room-code" /></div>}
+              {session.rotatingCodeEnabled && <div className="space-y-2"><Label htmlFor="attendee-room-code">Room code <span className="font-normal text-muted-foreground">If shown by the host</span></Label><Input id="attendee-room-code" value={roomCode} onChange={event => setRoomCode(event.target.value.toUpperCase())} autoComplete="one-time-code" autoCapitalize="characters" spellCheck={false} maxLength={12} data-testid="input-attendee-room-code" /><p className="text-xs text-muted-foreground">Room codes help limit casual sharing; they do not verify physical presence.</p></div>}
               {registrationFields.length > 0 && !returningAttendee && <fieldset className="space-y-4 border-t border-border pt-4"><legend className="px-1 text-sm font-semibold">Registration details</legend>{registrationFields.map((field, index) => renderField(field, index))}</fieldset>}
               {meetingFields.length > 0 && <fieldset className="space-y-4 border-t border-border pt-4"><legend className="px-1 text-sm font-semibold">For this meeting</legend>{meetingFields.map((field, index) => renderField(field, registrationFields.length + index))}</fieldset>}
               {fields.some(field => field.type !== "text") && <p className="rounded-md bg-muted px-3 py-2 text-xs leading-5 text-muted-foreground">Any selected files are uploaded with your check-in. The host controls whether each answer is shared with attendees.</p>}

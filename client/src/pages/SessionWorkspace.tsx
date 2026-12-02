@@ -378,7 +378,7 @@ export default function SessionWorkspace() {
 
   return (
     <AttendSyncFrame>
-      <main className="mx-auto max-w-6xl px-4 py-6 sm:px-7 sm:py-9">
+       <main className="page-arrive mx-auto max-w-6xl px-4 py-6 sm:px-7 sm:py-9">
         <Link href="/host" className="mb-5 inline-flex min-h-9 items-center text-sm text-primary hover:underline" data-testid="link-back-sessions">← All sessions</Link>
         {error && <div role="alert" className="mb-4 flex items-start gap-2 rounded-md border border-destructive/30 bg-destructive/5 p-3 text-sm text-destructive" data-testid="status-workspace-error"><AlertCircle className="mt-0.5 h-4 w-4 shrink-0" /><span>{error}</span><button className="ml-auto underline" onClick={() => setError("")} data-testid="button-dismiss-workspace-error">Dismiss</button></div>}
         {notice && <div role="status" className="mb-4 rounded-md border border-primary/20 bg-primary/5 px-3 py-2 text-sm text-primary" data-testid="status-workspace-notice">{notice}</div>}

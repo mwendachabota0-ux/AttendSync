@@ -100,7 +100,7 @@ export default function HostDashboard() {
 
   return (
     <AttendSyncFrame>
-      <main className="mx-auto max-w-5xl px-4 py-7 sm:px-7 sm:py-10">
+       <main className="page-arrive mx-auto max-w-5xl px-4 py-7 sm:px-7 sm:py-10">
         <div className="mb-7 flex flex-wrap items-end justify-between gap-4">
           <div>
             <p className="text-sm font-semibold text-primary">Host</p>
@@ -150,7 +150,10 @@ export default function HostDashboard() {
           </section>
 
           <section className="mt-6 flex flex-col gap-3 border-t border-border pt-5 sm:flex-row sm:items-center sm:justify-between">
-            <label className="flex items-start gap-2 text-sm"><input type="checkbox" checked={rotatingCodeEnabled} onChange={event => setRotatingCodeEnabled(event.target.checked)} className="mt-1" data-testid="checkbox-rotating-code" /><span>Rotate the room code on the projector</span></label>
+            <div className="max-w-xl">
+              <label className="flex items-start gap-2 text-sm"><input type="checkbox" checked={rotatingCodeEnabled} onChange={event => setRotatingCodeEnabled(event.target.checked)} className="mt-1" data-testid="checkbox-rotating-code" /><span>Rotate the room code on the projector</span></label>
+              <p className="ml-6 mt-1 text-xs leading-5 text-muted-foreground">Optional check-in deterrent. A changing code does not prove someone is in the room.</p>
+            </div>
             {rotatingCodeEnabled && <label className="flex items-center gap-2 text-sm">Refresh every <Input type="number" min="10" max="300" value={codeRefreshSeconds} onChange={event => setCodeRefreshSeconds(event.target.value)} className="w-20" aria-label="Code refresh interval in seconds" data-testid="input-code-refresh-seconds" /> seconds</label>}
           </section>
           <div className="mt-5 flex justify-end"><Button type="submit" disabled={saving} className="min-w-32" data-testid="button-save-session">{saving ? "Creating…" : "Create session"}</Button></div>

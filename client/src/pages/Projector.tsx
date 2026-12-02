@@ -65,7 +65,7 @@ export default function Projector() {
   if (error || !session) return <main className="grid min-h-[100dvh] place-items-center bg-background p-6"><section className="w-full max-w-lg rounded-xl border border-border bg-card p-6"><div className="flex gap-3" role="alert"><AlertCircle className="h-5 w-5 shrink-0 text-destructive" /><div><h1 className="font-display text-lg font-bold">Room display unavailable</h1><p className="mt-1 text-sm text-muted-foreground">{error || "Session not found."}</p></div></div><button onClick={() => { setLoading(true); void loadSession(); }} className="mt-5 inline-flex h-10 items-center gap-2 rounded-md bg-primary px-4 text-sm font-semibold text-primary-foreground"><RefreshCw className="h-4 w-4" /> Try again</button></section></main>;
 
   return (
-    <main className="min-h-[100dvh] overflow-hidden bg-background text-foreground">
+    <main className="page-arrive min-h-[100dvh] overflow-hidden bg-background text-foreground">
       <div className="mx-auto flex min-h-[100dvh] w-full max-w-[1600px] flex-col px-5 py-5 sm:px-10 sm:py-8 lg:px-14">
         <header className="flex items-center justify-between gap-4 border-b border-border pb-5">
           <div className="flex items-center gap-3">
