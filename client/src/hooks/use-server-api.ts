@@ -6,8 +6,9 @@ export function useServerAPI() {
 
   const request = useCallback(async (endpoint: string, options?: RequestInit) => {
     const authHeader = getAuthHeader();
+    const isRawBody = typeof Blob !== 'undefined' && options?.body instanceof Blob;
     const headers: any = {
-      'Content-Type': 'application/json',
+      ...(!isRawBody ? { 'Content-Type': 'application/json' } : {}),
       ...authHeader,
       ...( typeof options?.headers === 'object' ? options.headers : {})
     };

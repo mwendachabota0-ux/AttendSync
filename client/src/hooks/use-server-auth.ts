@@ -16,16 +16,16 @@ const USER_KEY = 'attend_sync_user';
 export function useServerAuth() {
   const [token, setToken] = useState<string | null>(null);
   const [user, setUser] = useState<User | null>(null);
-  const [isLoading, setIsLoading] = useState(false);
+  const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [isAuthenticated, setIsAuthenticated] = useState(false);
 
   // Load token from sessionStorage on mount
   useEffect(() => {
-    const stored = sessionStorage.getItem(TOKEN_KEY);
-    const storedUser = sessionStorage.getItem(USER_KEY);
-    if (stored) {
-      try {
+    try {
+      const stored = sessionStorage.getItem(TOKEN_KEY);
+      const storedUser = sessionStorage.getItem(USER_KEY);
+      if (stored) {
         const data = JSON.parse(stored);
         if (data.expiresAt > Date.now()) {
           setToken(data.token);
@@ -36,9 +36,13 @@ export function useServerAuth() {
           sessionStorage.removeItem(USER_KEY);
           setIsAuthenticated(false);
         }
-      } catch (err) {
-        console.error('Failed to load auth token:', err);
       }
+    } catch {
+      sessionStorage.removeItem(TOKEN_KEY);
+      sessionStorage.removeItem(USER_KEY);
+      setIsAuthenticated(false);
+    } finally {
+      setIsLoading(false);
     }
   }, []);
 

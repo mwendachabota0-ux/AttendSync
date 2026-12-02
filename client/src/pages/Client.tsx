@@ -19,7 +19,7 @@ type PublicSession = {
 };
 type PublicMeeting = { id: string; title?: string; startsAt: string; status?: "active" | "paused" | "completed" };
 type PublicRosterAttendee = { id: string; name: string; status: string; visibleFields?: Record<string, unknown> };
-type FileAnswer = { name: string; size: number; type: string; lastModified: number; preview?: string };
+type FileAnswer = { name: string; size: number; type: string; lastModified: number; preview?: string; file?: File };
 
 function attendeeKeyFor(sessionId: string) {
   const storageKey = `attendsync:attendee-key:${sessionId}`;
@@ -32,16 +32,18 @@ function attendeeKeyFor(sessionId: string) {
 }
 
 export default function ClientView() {
-  const { get, post } = useServerAPI();
+  const { get, post, request } = useServerAPI();
   const initialSessionId = new URLSearchParams(window.location.search).get("session")?.trim() || "";
   const [session, setSession] = useState<PublicSession | null>(null);
   const [meeting, setMeeting] = useState<PublicMeeting | null>(null);
   const [sessionCode, setSessionCode] = useState("");
+  const [roomCode, setRoomCode] = useState("");
   const [name, setName] = useState("");
   const [responses, setResponses] = useState<Record<string, unknown>>({});
   const [meetingResponses, setMeetingResponses] = useState<Record<string, unknown>>({});
   const [fileAnswers, setFileAnswers] = useState<Record<string, FileAnswer>>({});
   const [attendee, setAttendee] = useState<{ id?: string; name: string } | null>(null);
+  const [returningAttendee, setReturningAttendee] = useState(false);
   const [checkin, setCheckin] = useState<{ status?: string; checkedInAt?: string } | null>(null);
   const [roster, setRoster] = useState<PublicRosterAttendee[]>([]);
   const [absenceTarget, setAbsenceTarget] = useState("");
@@ -63,20 +65,35 @@ export default function ClientView() {
     try {
       const result = await get(`/api/core/public/sessions/${encodeURIComponent(id.trim())}`);
       if (!result?.session) throw new Error("Session not found. Check the link or code with the host.");
-      setSession(result.session as PublicSession);
+      const loadedSession = result.session as PublicSession;
+      const key = attendeeKeyFor(loadedSession.id);
+      const identity = await request(`/api/core/public/sessions/${encodeURIComponent(loadedSession.id)}`, {
+        method: "GET",
+        headers: { "X-Attendee-Key": key },
+      });
+      const knownAttendee = identity?.attendee as { id: string; name: string } | null;
+      setSession(loadedSession);
       setMeeting(result.activeMeeting as PublicMeeting | null);
+      const providedRoomCode = result?.roomCode;
+      setRoomCode(typeof providedRoomCode === "string" ? providedRoomCode : providedRoomCode?.code || "");
       setSessionCode(id.trim());
-      setAttendee(null);
-      setCheckin(null);
+      setAttendee(knownAttendee ? { id: knownAttendee.id, name: knownAttendee.name } : null);
+      setReturningAttendee(Boolean(knownAttendee));
+      if (knownAttendee) setName(knownAttendee.name);
+      else if (!silent) setName("");
+      if (!silent) setCheckin(null);
       setRoster([]);
     } catch (cause) {
       setSession(null);
       setMeeting(null);
+      setAttendee(null);
+      setReturningAttendee(false);
+      setCheckin(null);
       setError(cause instanceof Error ? cause.message : "This session could not be opened.");
     } finally {
       if (!silent) setLoading(false);
     }
-  }, [get]);
+  }, [get, request]);
 
   useEffect(() => {
     if (initialSessionId) void loadPublicSession(initialSessionId);
@@ -86,12 +103,15 @@ export default function ClientView() {
     if (!session || !meeting) return;
     try {
       const key = attendeeKeyFor(session.id);
-      const result = await get(`/api/core/public/meetings/${encodeURIComponent(meeting.id)}/roster?attendeeKey=${encodeURIComponent(key)}`);
+      const result = await request(`/api/core/public/meetings/${encodeURIComponent(meeting.id)}/roster`, {
+        method: "GET",
+        headers: { "X-Attendee-Key": key },
+      });
       setRoster(Array.isArray(result?.attendees) ? result.attendees : []);
     } catch {
       // Roster visibility is optional until the attendee has a recorded check-in.
     }
-  }, [get, meeting, session]);
+  }, [meeting, request, session]);
 
   useEffect(() => {
     if (checkin) void loadRoster();
@@ -128,13 +148,13 @@ export default function ClientView() {
           return;
         }
         const preview = field.type === "image" ? URL.createObjectURL(file) : undefined;
-        const metadata: FileAnswer = { name: file.name, size: file.size, type: file.type, lastModified: file.lastModified, preview };
+        const metadata: FileAnswer = { name: file.name, size: file.size, type: file.type, lastModified: file.lastModified, preview, file };
         setFileAnswers(current => ({ ...current, [field.id]: metadata }));
         updateAnswer(field, { name: file.name, size: file.size, type: file.type, lastModified: file.lastModified });
       }} data-testid={`input-answer-file-${index}`} />
-      {answer && <p className="text-xs text-muted-foreground" data-testid={`text-file-answer-${index}`}>Selected: {answer.name} · {Math.ceil(answer.size / 1024)} KB. This file is not uploaded.</p>}
+      {answer && <p className="text-xs text-muted-foreground" data-testid={`text-file-answer-${index}`}>Ready to upload: {answer.name} · {Math.ceil(answer.size / 1024)} KB.</p>}
       {answer?.preview && <img src={answer.preview} alt={`Local preview for ${field.label}`} className="max-h-40 rounded-md border border-border object-contain" />}
-      <p className="text-xs text-muted-foreground">File selection is local only. Upload is not available yet.</p>
+      <p className="text-xs text-muted-foreground">Uploaded securely with your check-in. Answers are visible to attendees only when the host allows it.</p>
     </div>;
   };
 
@@ -147,14 +167,34 @@ export default function ClientView() {
       const key = attendeeKeyFor(session.id);
       const identityField = fields.find(field => field.identity && field.type === "text");
       const identityValue = identityField ? responses[identityField.id] : undefined;
+      const submittedResponses = { ...responses };
+      const submittedMeetingResponses = { ...meetingResponses };
+      for (const field of fields.filter(item => item.type !== "text")) {
+        const selectedFile = fileAnswers[field.id]?.file;
+        if (!selectedFile) continue;
+        const uploaded = await request(
+          `/api/core/public/sessions/${encodeURIComponent(session.id)}/uploads/${encodeURIComponent(field.id)}`,
+          {
+            method: "POST",
+            body: selectedFile,
+            headers: {
+              "X-Attendee-Key": key,
+              "X-File-Name": encodeURIComponent(selectedFile.name),
+            },
+          },
+        );
+        const answer = uploaded?.upload ?? uploaded;
+        if (field.frequency === "registration") submittedResponses[field.id] = answer;
+        else submittedMeetingResponses[field.id] = answer;
+      }
       const result = await post(`/api/core/public/sessions/${encodeURIComponent(session.id)}/checkin`, {
         meetingId: meeting.id,
         attendeeKey: key,
         name: name.trim(),
         identifier: typeof identityValue === "string" ? identityValue : undefined,
-        responses,
-        meetingResponses,
-        roomCode: undefined,
+        responses: submittedResponses,
+        meetingResponses: submittedMeetingResponses,
+        roomCode: roomCode.trim() || undefined,
       });
       setAttendee({ id: result?.attendee?.id, name: result?.attendee?.name || name.trim() });
       setCheckin(result?.checkin || {});
@@ -236,14 +276,16 @@ export default function ClientView() {
             </section>
           </section> : <section className="mt-4 rounded-lg border border-border bg-card p-4 sm:p-5" data-testid="panel-checkin-form">
             <form onSubmit={submitCheckin} className="space-y-4">
-              <div className="space-y-2"><Label htmlFor="attendee-name">Your name *</Label><Input id="attendee-name" value={name} onChange={event => setName(event.target.value)} required autoComplete="name" data-testid="input-attendee-name" /></div>
-              {registrationFields.length > 0 && <fieldset className="space-y-4 border-t border-border pt-4"><legend className="px-1 text-sm font-semibold">Registration details</legend>{registrationFields.map((field, index) => renderField(field, index))}</fieldset>}
+              <div className="space-y-2"><Label htmlFor="attendee-name">Your name *</Label><Input id="attendee-name" value={name} onChange={event => setName(event.target.value)} required autoComplete="name" readOnly={returningAttendee} data-testid="input-attendee-name" /></div>
+              {returningAttendee && <p className="text-xs text-muted-foreground" role="status">You’re registered for this session. Your registration details stay saved here.</p>}
+              {session.rotatingCodeEnabled && <div className="space-y-2"><Label htmlFor="attendee-room-code">Room code <span className="font-normal text-muted-foreground">If shown by the host</span></Label><Input id="attendee-room-code" value={roomCode} onChange={event => setRoomCode(event.target.value.toUpperCase())} autoComplete="one-time-code" autoCapitalize="characters" spellCheck={false} maxLength={12} data-testid="input-attendee-room-code" /></div>}
+              {registrationFields.length > 0 && !returningAttendee && <fieldset className="space-y-4 border-t border-border pt-4"><legend className="px-1 text-sm font-semibold">Registration details</legend>{registrationFields.map((field, index) => renderField(field, index))}</fieldset>}
               {meetingFields.length > 0 && <fieldset className="space-y-4 border-t border-border pt-4"><legend className="px-1 text-sm font-semibold">For this meeting</legend>{meetingFields.map((field, index) => renderField(field, registrationFields.length + index))}</fieldset>}
-              {fields.some(field => field.type !== "text") && <p className="rounded-md bg-muted px-3 py-2 text-xs leading-5 text-muted-foreground">Selected files are not uploaded or saved. Their file details may be included with your form answers.</p>}
+              {fields.some(field => field.type !== "text") && <p className="rounded-md bg-muted px-3 py-2 text-xs leading-5 text-muted-foreground">Any selected files are uploaded with your check-in. The host controls whether each answer is shared with attendees.</p>}
               <Button type="submit" disabled={submitting || !meeting || meeting.status !== "active"} className="w-full gap-2" data-testid="button-submit-checkin">{submitting ? <><Loader2 className="h-4 w-4 animate-spin" /> Recording…</> : "Check in"}</Button>
             </form>
           </section>}
-          {!initialSessionId && <Button variant="ghost" className="mt-3" onClick={() => { setSession(null); setMeeting(null); setCheckin(null); setSessionCode(""); }} data-testid="button-enter-another-code">Enter another code</Button>}
+          {!initialSessionId && <Button variant="ghost" className="mt-3" onClick={() => { setSession(null); setMeeting(null); setCheckin(null); setAttendee(null); setReturningAttendee(false); setName(""); setSessionCode(""); }} data-testid="button-enter-another-code">Enter another code</Button>}
         </>}
       </main>
     </AttendSyncFrame>

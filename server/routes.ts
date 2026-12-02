@@ -9,6 +9,7 @@ import { readFileSync } from "fs";
 import { join } from "path";
 import { z } from "zod";
 import * as XLSX from "xlsx";
+import { registerCoreRoutes } from "./core-routes";
 
 // Helper: Get Local IP Address
 const getLocalIpAddress = () => {
@@ -166,6 +167,7 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
   app.post("/api/search-user", (_req, res) => {
     res.status(410).json({ error: "Face-based attendee search is not available. Use the class roster check-in flow instead." });
   });
+  registerCoreRoutes(app);
 
   // Get server info (IP address and port) for generating correct share links
   app.get("/api/server-info", (req: Request, res: Response) => {

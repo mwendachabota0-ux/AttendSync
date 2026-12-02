@@ -22,7 +22,7 @@ const newField = (): SessionField => ({
 });
 
 export default function HostDashboard() {
-  const { isAuthenticated, logout } = useServerAuth();
+  const { isAuthenticated, isLoading: authLoading, logout } = useServerAuth();
   const { get, post } = useServerAPI();
   const [, setLocation] = useLocation();
   const [sessions, setSessions] = useState<SessionSummary[]>([]);
@@ -95,6 +95,7 @@ export default function HostDashboard() {
     }
   };
 
+  if (authLoading) return <AttendSyncFrame><main className="mx-auto max-w-5xl px-4 py-8 sm:px-7" role="status"><div className="h-9 w-56 animate-pulse rounded bg-muted" /><div className="mt-6 h-24 animate-pulse rounded-lg bg-muted" /><span className="sr-only">Checking host access</span></main></AttendSyncFrame>;
   if (!isAuthenticated) return <Redirect to="/" />;
 
   return (
@@ -145,7 +146,7 @@ export default function HostDashboard() {
               <Button type="button" variant="ghost" size="sm" onClick={() => setFormFields(current => current.filter(item => item.id !== field.id))} data-testid={`button-remove-form-field-${index}`}>Remove</Button>
               <label className="text-xs text-muted-foreground sm:col-span-4">Ask for <select value={field.frequency} onChange={event => setFormFields(current => current.map(item => item.id === field.id ? { ...item, frequency: event.target.value as SessionField["frequency"] } : item))} className="mx-1 h-8 rounded-md border border-input bg-background px-2 text-foreground" data-testid={`select-field-frequency-${index}`}><option value="registration">once at registration</option><option value="each_meeting">at each meeting</option></select></label>
             </div>)}
-            {formFields.some(field => field.type !== "text") && <p className="mt-3 text-xs text-muted-foreground">File answers can be selected, but file upload is not available yet.</p>}
+            {formFields.some(field => field.type !== "text") && <p className="mt-3 text-xs text-muted-foreground">Selected files upload with check-in. Attendee visibility follows each field’s sharing setting.</p>}
           </section>
 
           <section className="mt-6 flex flex-col gap-3 border-t border-border pt-5 sm:flex-row sm:items-center sm:justify-between">

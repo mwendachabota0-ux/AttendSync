@@ -48,19 +48,13 @@ const replitPreviewOrigins = new Set(
 
 app.use(cors({
   origin: (origin: string | undefined, callback: (err: Error | null, allow?: boolean) => void) => {
-    // Allow the exact Replit dev origin so Vite modules load, without widening production CORS.
-    if (!origin ||
-      (origin !== undefined && replitPreviewOrigins.has(origin)) ||
-      origin.startsWith("http://localhost") ||
-      origin.startsWith("https://localhost") ||
-      origin.startsWith("http://127.0.0.1") ||
-      origin.startsWith("https://127.0.0.1") ||
-      /^https?:\/\/(192\.168\.|10\.|172\.(1[6-9]|2[0-9]|3[01])\.)\d+\.\d+/.test(origin)
-    ) {
-      callback(null, true);
-    } else {
-      callback(new Error("Not allowed by CORS"));
-    }
+    // Same-origin and server-to-server requests need no CORS headers.
+    if (!origin) return callback(null, false);
+
+    // Replit's preview may send the root origin or the exact internal-port
+    // origin while loading Vite modules. Keep both limited to development.
+    if (replitPreviewOrigins.has(origin)) return callback(null, true);
+    return callback(new Error("Not allowed by CORS"));
   },
   credentials: true,
 }));

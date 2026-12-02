@@ -349,6 +349,21 @@ export function getPublicCoreSession(id: string) {
   };
 }
 
+export function getPublicCoreSessionByJoinCode(code: string) {
+  const row = db.prepare(`
+    SELECT id FROM core_sessions
+    WHERE lower(join_code) = lower(?) AND archived = 0
+  `).get(code.trim()) as { id: string } | undefined;
+  return row ? getPublicCoreSession(row.id) : undefined;
+}
+
+export function getCoreAttendeeForKey(sessionId: string, attendeeKey: string) {
+  const key = attendeeKey.trim();
+  if (key.length < 16 || key.length > 160) return undefined;
+  const attendee = getAttendeeByKey(sessionId, hashAttendeeKey(key));
+  return attendee ? { id: attendee.id, name: attendee.name } : undefined;
+}
+
 export function computeRotatingCode(session: CoreSession, now = Date.now()) {
   if (!session.rotatingCodeEnabled) return undefined;
   const intervalMs = Math.max(5, session.codeRefreshSeconds) * 1000;
@@ -445,9 +460,6 @@ export async function registerAndCheckIn(sessionId: string, input: {
   const fields = session.formFields;
   const profileAnswers = input.responses || {};
   const meetingAnswers = input.meetingResponses || {};
-  validateFormAnswers(fields, profileAnswers, "registration");
-  validateFormAnswers(fields, meetingAnswers, "each_meeting");
-
   let attendeeRow = getAttendeeByKey(sessionId, keyHash);
   const identityField = fields.find(field => field.identity && field.type === "text");
   const identityValue = identityField ? normalized(profileAnswers[identityField.id]) : "";
@@ -464,6 +476,8 @@ export async function registerAndCheckIn(sessionId: string, input: {
       WHERE session_id = ? AND lower(identifier) = lower(?) AND active = 1
     `).get(sessionId, identifier) as any;
   }
+  if (!attendeeRow) validateFormAnswers(fields, profileAnswers, "registration");
+  validateFormAnswers(fields, meetingAnswers, "each_meeting");
 
   const createOrUpdate = db.transaction(() => {
     let attendee: CoreAttendee;
@@ -473,16 +487,12 @@ export async function registerAndCheckIn(sessionId: string, input: {
         throw new Error("The name does not match this session’s attendee record.");
       }
       const savedProfile = { ...attendee.profileData };
-      for (const field of fields.filter(item => item.frequency === "registration")) {
-        if (profileAnswers[field.id] !== undefined) savedProfile[field.id] = profileAnswers[field.id];
-      }
-      verifyUploadRefs(sessionId, keyHash, attendee.id, fields, profileAnswers, "registration");
       verifyUploadRefs(sessionId, keyHash, attendee.id, fields, meetingAnswers, "each_meeting");
       db.prepare(`
         UPDATE core_attendees
-        SET attendee_key_hash = COALESCE(attendee_key_hash, ?), profile_data = ?, identity_value = CASE WHEN ? = '' THEN identity_value ELSE ? END
+        SET attendee_key_hash = COALESCE(attendee_key_hash, ?), profile_data = ?
         WHERE id = ?
-      `).run(keyHash, JSON.stringify(savedProfile), identityValue, identityValue, attendee.id);
+      `).run(keyHash, JSON.stringify(savedProfile), attendee.id);
       attendee = attendeeFromRow(getAttendeeRow(attendee.id));
     } else {
       const id = randomUUID();
@@ -634,7 +644,7 @@ export async function getPublicMeetingRoster(meetingId: string, attendeeKey: str
           ? (checkin?.data?.meetingResponses || {})
           : attendee.profileData;
         const value = source[field.id];
-        if (value !== undefined) visibleFields[field.id] = value;
+        if (value !== undefined) visibleFields[field.label] = value;
       }
       return { id: attendee.id, name: attendee.name, status, visibleFields };
     }),
@@ -672,18 +682,77 @@ export function submitCoreAbsenceReport(meetingId: string, attendeeKey: string, 
   return { id, meetingId, targetAttendeeId, targetName: target.name, submittedByName: submitter.name, reason: reason.trim(), status: "pending", submittedAt };
 }
 
-export function reviewCoreAbsenceReport(id: string, hostId: string, status: "acknowledged" | "dismissed", reviewNote = "") {
-  const row = db.prepare("SELECT * FROM core_absence_reports WHERE id = ?").get(id) as any;
-  if (!row) return undefined;
-  const session = getCoreSessionForHost(row.session_id, hostId);
-  if (!session) return undefined;
-  const reviewedAt = new Date().toISOString();
-  db.prepare(`
-    UPDATE core_absence_reports
-    SET status = ?, reviewed_at = ?, reviewed_by = ?, review_note = ?
-    WHERE id = ? AND session_id = ?
-  `).run(status, reviewedAt, hostId, reviewNote.trim(), id, session.id);
-  return { id, status, reviewedAt, reviewedBy: hostId, reviewNote: reviewNote.trim() };
+export function reviewCoreAbsenceReport(
+  id: string,
+  hostId: string,
+  status: "acknowledged" | "dismissed",
+  reviewNote = "",
+  changedBy = hostId,
+) {
+  const review = db.transaction(() => {
+    const row = db.prepare(`
+      SELECT report.*, target.name AS target_name
+      FROM core_absence_reports report
+      JOIN core_attendees target ON target.id = report.target_attendee_id
+      WHERE report.id = ? AND report.status = 'pending'
+    `).get(id) as any;
+    if (!row) return undefined;
+    const session = getCoreSessionForHost(row.session_id, hostId);
+    if (!session) return undefined;
+    if (status === "acknowledged") {
+      const checkin = db.prepare(`
+        SELECT 1 FROM submissions
+        WHERE session_id = ? AND json_extract(data, '$.participantId') = ?
+      `).get(row.meeting_id, row.target_attendee_id);
+      if (checkin) throw new Error("This attendee has checked in, so the absence report cannot be acknowledged.");
+    }
+    const reviewedAt = new Date().toISOString();
+    const result = db.prepare(`
+      UPDATE core_absence_reports
+      SET status = ?, reviewed_at = ?, reviewed_by = ?, review_note = ?
+      WHERE id = ? AND session_id = ? AND status = 'pending'
+    `).run(status, reviewedAt, hostId, reviewNote.trim(), id, session.id);
+    if (!result.changes) return undefined;
+
+    if (status === "acknowledged") {
+      const previous = db.prepare(`
+        SELECT status FROM attendance_exceptions WHERE session_id = ? AND participant_id = ? AND host_id = ?
+      `).get(row.meeting_id, row.target_attendee_id, hostId) as { status: string } | undefined;
+      db.prepare(`
+        INSERT INTO attendance_exceptions
+          (id, host_id, session_id, participant_id, participant_name, status, reason, changed_at, changed_by, previous_status)
+        VALUES (?, ?, ?, ?, ?, 'excused', ?, ?, ?, ?)
+        ON CONFLICT(session_id, participant_id) DO UPDATE SET
+          host_id = excluded.host_id,
+          participant_name = excluded.participant_name,
+          status = excluded.status,
+          reason = excluded.reason,
+          changed_at = excluded.changed_at,
+          changed_by = excluded.changed_by,
+          previous_status = excluded.previous_status
+      `).run(
+        randomUUID(), hostId, row.meeting_id, row.target_attendee_id, row.target_name,
+        row.reason, reviewedAt, changedBy, previous?.status || "absent",
+      );
+      db.prepare(`
+        INSERT INTO attendance_audit
+          (id, host_id, session_id, checkin_id, participant_id, previous_status, status, reason, changed_at, changed_by)
+        VALUES (?, ?, ?, NULL, ?, ?, 'excused', ?, ?, ?)
+      `).run(
+        randomUUID(), hostId, row.meeting_id, row.target_attendee_id,
+        previous?.status || "absent", row.reason, reviewedAt, changedBy,
+      );
+    }
+
+    return {
+      id,
+      status,
+      reviewedAt,
+      reviewedBy: hostId,
+      reviewNote: reviewNote.trim(),
+    };
+  });
+  return review();
 }
 
 export function makeProjectorCode(sessionId: string, hostId: string) {

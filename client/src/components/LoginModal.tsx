@@ -1,4 +1,5 @@
 import { useState, useEffect } from "react";
+import { useLocation } from "wouter";
 import { useServerAuth } from "@/hooks/use-server-auth";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -14,6 +15,7 @@ interface LoginModalProps {
 
 export function LoginModal({ onClose }: LoginModalProps) {
   const { login, register, isLoading, error, isAuthenticated } = useServerAuth();
+  const [, setLocation] = useLocation();
   const [loginForm, setLoginForm] = useState({ username: "", password: "" });
   const [registerForm, setRegisterForm] = useState({ username: "", password: "", confirmPassword: "" });
   const [activeTab, setActiveTab] = useState("login");
@@ -21,16 +23,11 @@ export function LoginModal({ onClose }: LoginModalProps) {
 
   // Auto-close modal when authenticated
   useEffect(() => {
-    console.log('🔍 LoginModal: isAuthenticated =', isAuthenticated);
     if (isAuthenticated) {
-      console.log("✅ User authenticated, closing modal");
       onClose?.();
-      // Force page reload as fallback
-      setTimeout(() => {
-        window.location.reload();
-      }, 100);
+      setLocation("/host");
     }
-  }, [isAuthenticated, onClose]);
+  }, [isAuthenticated, onClose, setLocation]);
 
   // Clear error when switching tabs
   const handleTabChange = (value: string) => {
@@ -53,7 +50,7 @@ export function LoginModal({ onClose }: LoginModalProps) {
       onClose?.();
     } catch (err) {
       // Error is handled by the hook
-      console.error("Login error:", err);
+      void err;
     }
   };
 
@@ -95,27 +92,25 @@ export function LoginModal({ onClose }: LoginModalProps) {
       onClose?.();
     } catch (err) {
       // Error is handled by the hook
-      console.error("Registration error:", err);
+      void err;
     }
   };
 
   return (
-    <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4">
-      <Card className="w-full max-w-md">
-        <CardHeader className="text-center">
-          <div className="mx-auto w-12 h-12 bg-primary/10 rounded-full flex items-center justify-center mb-4">
-            <ShieldCheck className="w-6 h-6 text-primary" />
+    <div className="w-full">
+      <Card className="w-full border-border/80 bg-card shadow-[0_18px_52px_-36px_hsl(var(--foreground)/.35)]">
+        <CardHeader className="pb-5 text-left">
+          <div className="mb-3 grid h-11 w-11 place-items-center rounded-lg bg-primary text-primary-foreground">
+            <ShieldCheck className="h-5 w-5" />
           </div>
-          <CardTitle>AttendSync Host Login</CardTitle>
-          <CardDescription>
-            Sign in to create and manage attendance sessions
-          </CardDescription>
+          <CardTitle className="font-display text-xl">Host access</CardTitle>
+          <CardDescription>Sign in to manage your recurring sessions.</CardDescription>
         </CardHeader>
         <CardContent>
           <Tabs value={activeTab} onValueChange={handleTabChange}>
-            <TabsList className="grid w-full grid-cols-2">
-              <TabsTrigger value="login">Login</TabsTrigger>
-              <TabsTrigger value="register">Register</TabsTrigger>
+            <TabsList className="grid h-11 w-full grid-cols-2 bg-muted/80">
+              <TabsTrigger value="login">Sign in</TabsTrigger>
+              <TabsTrigger value="register">Create account</TabsTrigger>
             </TabsList>
             
             <TabsContent value="login" className="space-y-4">
@@ -125,6 +120,7 @@ export function LoginModal({ onClose }: LoginModalProps) {
                   <Input
                     id="login-username"
                     type="text"
+                    autoComplete="username"
                     value={loginForm.username}
                     onChange={(e) => {
                       setLoginForm({ ...loginForm, username: e.target.value });
@@ -158,7 +154,7 @@ export function LoginModal({ onClose }: LoginModalProps) {
                 )}
                 <Button type="submit" className="w-full" disabled={isLoading}>
                   {isLoading ? <Loader2 className="w-4 h-4 mr-2 animate-spin" /> : null}
-                  Sign In
+                  Sign in
                 </Button>
               </form>
             </TabsContent>
@@ -171,6 +167,7 @@ export function LoginModal({ onClose }: LoginModalProps) {
                     id="register-username"
                     type="text"
                     value={registerForm.username}
+                    autoComplete="username"
                     onChange={(e) => setRegisterForm({ ...registerForm, username: e.target.value })}
                     required
                     disabled={isLoading}
@@ -211,7 +208,7 @@ export function LoginModal({ onClose }: LoginModalProps) {
                 )}
                 <Button type="submit" className="w-full" disabled={isLoading}>
                   {isLoading ? <Loader2 className="w-4 h-4 mr-2 animate-spin" /> : null}
-                  Create Account
+                  Create account
                 </Button>
               </form>
             </TabsContent>
