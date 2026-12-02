@@ -264,7 +264,7 @@ export function createCoreMeeting(sessionId: string, hostId: string, input: {
     const open = db.prepare(`
       SELECT id FROM core_meetings WHERE session_id = ? AND status IN ('active', 'paused') LIMIT 1
     `).get(sessionId);
-    if (open) throw new Error("Close or pause the current meeting before starting another.");
+    if (open) throw new Error("Complete the current meeting before adding another date.");
     const id = randomUUID();
     const now = new Date().toISOString();
     db.prepare(`
@@ -500,8 +500,6 @@ export async function registerAndCheckIn(sessionId: string, input: {
         fields.filter(field => field.frequency === "registration")
           .flatMap(field => profileAnswers[field.id] === undefined ? [] : [[field.id, profileAnswers[field.id]]]),
       );
-      verifyUploadRefs(sessionId, keyHash, id, fields, profileAnswers, "registration");
-      verifyUploadRefs(sessionId, keyHash, id, fields, meetingAnswers, "each_meeting");
       db.prepare(`
         INSERT INTO core_attendees
           (id, session_id, name, identifier, identity_value, attendee_key_hash, profile_data, active, created_at)
@@ -510,6 +508,8 @@ export async function registerAndCheckIn(sessionId: string, input: {
         id, sessionId, input.name.trim(), identifier, identityValue, keyHash, JSON.stringify(profile), new Date().toISOString(),
       );
       attendee = attendeeFromRow(getAttendeeRow(id));
+      verifyUploadRefs(sessionId, keyHash, attendee.id, fields, profileAnswers, "registration");
+      verifyUploadRefs(sessionId, keyHash, attendee.id, fields, meetingAnswers, "each_meeting");
     }
     return attendee;
   });

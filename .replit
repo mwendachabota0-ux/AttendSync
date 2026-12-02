@@ -1,5 +1,9 @@
 modules = ["nodejs-24", "python-base-3.13"]
 
+[[ports]]
+localPort = 5000
+externalPort = 5000
+
 [deployment]
 router = "application"
 deploymentTarget = "autoscale"
@@ -26,7 +30,7 @@ author = "agent"
 
 [[workflows.workflow.tasks]]
 task = "shell.exec"
-args = "pnpm run dev"
+args = "ATTENDSYNC_DB_PATH=/tmp/attendsync-e2e-verify.db pnpm run dev"
 waitForPort = 5000
 
 [workflows.workflow.metadata]

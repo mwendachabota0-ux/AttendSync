@@ -369,6 +369,7 @@ export default function SessionWorkspace() {
   if (!isAuthenticated) return <Redirect to="/" />;
 
   const selectedMeeting = meetings.find(item => item.id === selectedMeetingId) || null;
+  const hasOpenMeeting = meetings.some(item => item.status === "active" || item.status === "paused");
   const checkins = workspace?.checkins || [];
   const rosterForMeeting = workspace?.attendees || activeAttendees;
   const attendanceExceptions = (workspace?.attendanceExceptions || []).filter(item => !item.meetingId || item.meetingId === selectedMeetingId);
@@ -409,7 +410,10 @@ export default function SessionWorkspace() {
             <section className="rounded-lg border border-border bg-card p-4 sm:p-5" aria-label="Meetings" data-testid="panel-meetings">
               <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
                 <div><h2 className="font-display text-lg font-bold">Meeting dates</h2><p className="mt-1 text-xs text-muted-foreground">Select a date to view attendance and absence notes.</p></div>
-                <Button onClick={() => setShowMeetingForm(value => !value)} variant="outline" size="sm" className="gap-2" data-testid="button-add-meeting"><CalendarPlus className="h-4 w-4" /> Add meeting</Button>
+                <div className="text-right">
+                  <Button onClick={() => setShowMeetingForm(value => !value)} disabled={hasOpenMeeting} variant="outline" size="sm" className="gap-2" data-testid="button-add-meeting"><CalendarPlus className="h-4 w-4" /> Add meeting</Button>
+                  {hasOpenMeeting && <p className="mt-2 max-w-56 text-xs leading-5 text-muted-foreground" role="status">Complete the current meeting before adding another date.</p>}
+                </div>
               </div>
               {showMeetingForm && <form onSubmit={addMeeting} className="mb-4 grid gap-3 rounded-md border border-border bg-background p-3 sm:grid-cols-[1fr_1fr_auto] sm:items-end" data-testid="form-add-meeting">
                 <div className="space-y-1"><Label htmlFor="meeting-title">Meeting title <span className="font-normal text-muted-foreground">Optional</span></Label><Input id="meeting-title" value={meetingTitle} onChange={event => setMeetingTitle(event.target.value)} placeholder="Week 2" data-testid="input-meeting-title" /></div>
