@@ -1,45 +1,37 @@
-# [Project name]
+# AttendSync
 
-_Replace the heading above with the project's name, and this line with one sentence describing what this app does for users._
+AttendSync helps class organizers manage rosters, run account-free attendee check-in, review attendance and punctuality across sessions, and export records. Core class, session, absence-review, audit, and report flows use account-scoped SQLite storage and have been verified against an isolated database.
 
 ## Run & Operate
 
-- `pnpm --filter @workspace/api-server run dev` — run the API server (port 5000)
-- `pnpm run typecheck` — full typecheck across all packages
-- `pnpm run build` — typecheck + build all packages
-- `pnpm --filter @workspace/api-spec run codegen` — regenerate API hooks and Zod schemas from the OpenAPI spec
-- `pnpm --filter @workspace/db run push` — push DB schema changes (dev only)
-- Required env: `DATABASE_URL` — Postgres connection string
+- `pnpm run dev` — run the AttendSync preview.
+- `pnpm run check` — run the TypeScript checker.
+- `pnpm run build` — build the production client and server.
+- `pnpm run start` — serve the production build.
+- Use pnpm and `pnpm-lock.yaml`; the npm lockfile is obsolete.
 
 ## Stack
 
-- pnpm workspaces, Node.js 24, TypeScript 5.9
-- API: Express 5
-- DB: PostgreSQL + Drizzle ORM
-- Validation: Zod (`zod/v4`), `drizzle-zod`
-- API codegen: Orval (from OpenAPI spec)
-- Build: esbuild (CJS bundle)
+- React and Vite client in `client/`.
+- Express server in `server/`.
+- SQLite is the default storage; a Supabase implementation also exists.
 
 ## Where things live
 
-_Populate as you build — short repo map plus pointers to the source-of-truth file for DB schema, API contracts, theme files, etc._
-
-## Architecture decisions
-
-_Populate as you build — non-obvious choices a reader couldn't infer from the code (3-5 bullets)._
+- `client/src/` — current interface and browser-side logic.
+- `server/` — routes, session handling, and storage.
+- `shared/` — shared schemas.
+- `docs/attendsync-product-brief.md` — source of truth for the product and interface direction.
 
 ## Product
 
-_Describe the high-level user-facing capabilities of this app once they exist._
-
-## User preferences
-
-_Populate as you build — explicit user instructions worth remembering across sessions._
+- Core flow: class or event → session → participant roster → attendance records.
+- Focus on check-in, clear attendance/punctuality status, history, and exports.
+- Face matching is unavailable until consent, retention, and real-device validation requirements are settled; preserve existing biometric records during interface changes.
+- Two-way messaging is removed from the current rebuild. AI assistance is a later possibility.
 
 ## Gotchas
 
-_Populate as you build — sharp edges, "always run X before Y" rules._
-
-## Pointers
-
-- See the `pnpm-workspace` skill for workspace structure, TypeScript setup, and package details
+- Do not enable face endpoints or claim offline reliability, liveness detection, local-network presence, or security guarantees until their requirements are settled and tested.
+- Hosted production should use the platform's HTTPS proxy; local HTTPS is opt-in with `ATTENDSYNC_ENABLE_LOCAL_HTTPS=true`.
+- Preserve local attendance/face records, credentials, uploaded references, and face-model assets during interface cleanup.
